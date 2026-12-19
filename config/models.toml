@@ -1,0 +1,32 @@
+# Les identifiants de modèles changent souvent : à vérifier dans la documentation
+# du fournisseur avant de remplir "model" et d'activer "enabled".
+[gateway]
+timeout_seconds = 15
+order = ["fake"]            # plus tard : ["groq", "gemini", "openrouter"]
+
+[providers.fake]
+kind = "fake"
+enabled = true
+
+# Les trois fournisseurs réels parlent le format "openai_compatible" :
+# un seul client suffira, seuls l'adresse, la clé et le modèle changent.
+[providers.groq]
+kind = "openai_compatible"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+model = ""                  # à remplir après vérification
+enabled = false
+
+[providers.gemini]
+kind = "openai_compatible"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+api_key_env = "GEMINI_API_KEY"
+model = ""
+enabled = false
+
+[providers.openrouter]
+kind = "openai_compatible"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+model = ""
+enabled = false
