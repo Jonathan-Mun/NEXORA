@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Message Pilote",
+  "type": "object",
+  "required": ["version", "message_id", "conversation_id", "source", "type", "created_at", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "message_id": { "type": "string", "format": "uuid" },
+    "conversation_id": { "type": "string", "format": "uuid" },
+    "segment_id": { "type": ["string", "null"], "format": "uuid" },
+    "task_id": { "type": ["string", "null"], "format": "uuid" },
+    "source": { "enum": ["listener", "transcriber", "classifier", "language", "brain", "vision", "gateway", "guard", "engine", "device"] },
+    "type": { "enum": ["classification", "task", "observation", "result", "control"] },
+    "created_at": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object" },
+    "correlation_id": { "type": ["string", "null"], "format": "uuid" }
+  }
+}

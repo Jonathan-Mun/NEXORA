@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Événement de contrôle Pilote",
+  "type": "object",
+  "required": ["event_id", "event_type", "created_at", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "event_id": { "type": "string", "format": "uuid" },
+    "event_type": { "enum": ["new_input", "interrupt", "confirmation_response", "cancel_task", "emergency_stop"] },
+    "created_at": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object" }
+  }
+}

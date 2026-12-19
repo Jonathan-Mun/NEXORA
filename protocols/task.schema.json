@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Tâche Pilote",
+  "type": "object",
+  "required": ["task_id", "segment_id", "description", "action", "params", "priority", "depends_on", "agent", "risk", "status", "created_at", "updated_at"],
+  "additionalProperties": false,
+  "properties": {
+    "task_id": { "type": "string", "format": "uuid" },
+    "segment_id": { "type": "string", "format": "uuid" },
+    "description": { "type": "string", "minLength": 1, "maxLength": 300 },
+    "action": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "params": { "type": "object" },
+    "priority": { "type": "integer", "minimum": 0, "maximum": 9 },
+    "depends_on": { "type": "array", "items": { "type": "string", "format": "uuid" }, "uniqueItems": true },
+    "agent": { "enum": ["device", "vision", "language"] },
+    "risk": { "enum": ["autorise", "confirmation", "bloque"] },
+    "status": { "enum": ["en_attente", "en_cours", "a_confirmer", "terminee", "echouee", "annulee"] },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "result": { "type": ["object", "null"] }
+  }
+}
