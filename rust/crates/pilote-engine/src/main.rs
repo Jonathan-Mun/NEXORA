@@ -1,0 +1,396 @@
+//! Moteur Pilote : socket Unix -> Garde -> confirmation -> exécution, avec journal SQLite.
+//! Dry-run par défaut. Multi-clients. Annulation et arrêt d'urgence.
+
+use pilote_guard::{evaluate, Catalog, Decision, Resolved};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+const CONFIRM_TTL: Duration = Duration::from_secs(60);
+const MAX_OUT: usize = 4000;
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"; // horodatage UTC
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct Pending {
+    r: Resolved,
+    task_id: String,
+    at: Instant,
+}
+
+struct Engine {
+    cat: Catalog,
+    execute: bool,
+    db: Mutex<Connection>,
+    pending: Mutex<HashMap<String, Pending>>,
+    running: Mutex<HashSet<String>>,
+    cancelled: Mutex<HashSet<String>>,
+    counter: AtomicU64,
+    estop: AtomicBool,
+}
+
+fn socket_path() -> PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(base).join("pilote.sock")
+}
+
+fn trunc(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).chars().take(MAX_OUT).collect()
+}
+
+fn merge(mut base: Value, extra: Value) -> Value {
+    if let (Some(b), Some(e)) = (base.as_object_mut(), extra.as_object()) {
+        for (k, v) in e {
+            b.insert(k.clone(), v.clone());
+        }
+    }
+    base
+}
+
+fn ex(db: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) {
+    if let Err(e) = db.execute(sql, p) {
+        eprintln!("journal: {e}");
+    }
+}
+
+fn db_init(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(&format!(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE IF NOT EXISTS tasks(
+            task_id TEXT PRIMARY KEY, action TEXT NOT NULL, params TEXT NOT NULL,
+            status TEXT NOT NULL, decision TEXT, reason TEXT, program TEXT, args TEXT, result TEXT,
+            created_at TEXT NOT NULL DEFAULT ({NOW}), updated_at TEXT NOT NULL DEFAULT ({NOW}));
+         CREATE TABLE IF NOT EXISTS transitions(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, status TEXT NOT NULL,
+            detail TEXT, at TEXT NOT NULL DEFAULT ({NOW}));
+         UPDATE tasks SET status='annulee', updated_at={NOW}
+            WHERE status IN ('en_attente','en_cours','a_confirmer');"
+    ))
+}
+
+impl Engine {
+    // ---------- Journal ----------
+    fn new_task(&self, id: &str, action: &str, p: &Value) {
+        let db = lock(&self.db);
+        ex(&db, "INSERT OR REPLACE INTO tasks(task_id,action,params,status) VALUES(?1,?2,?3,'en_attente')",
+           rusqlite::params![id, action, p.to_string()]);
+        ex(&db, "INSERT INTO transitions(task_id,status) VALUES(?1,'en_attente')", rusqlite::params![id]);
+    }
+
+    fn set_status(&self, id: &str, status: &str, detail: Option<&str>) {
+        let db = lock(&self.db);
+        ex(&db, &format!("UPDATE tasks SET status=?2, updated_at={NOW} WHERE task_id=?1"),
+           rusqlite::params![id, status]);
+        ex(&db, "INSERT INTO transitions(task_id,status,detail) VALUES(?1,?2,?3)",
+           rusqlite::params![id, status, detail]);
+    }
+
+    fn set_decision(&self, id: &str, decision: &str, reason: Option<&str>, r: Option<&Resolved>) {
+        let program = r.map(|r| r.program.clone());
+        let args = r.map(|r| serde_json::to_string(&r.args).unwrap_or_default());
+        let db = lock(&self.db);
+        ex(&db, "UPDATE tasks SET decision=?2, reason=?3, program=?4, args=?5 WHERE task_id=?1",
+           rusqlite::params![id, decision, reason, program, args]);
+    }
+
+    fn set_result(&self, id: &str, res: &Value) {
+        let db = lock(&self.db);
+        ex(&db, "UPDATE tasks SET result=?2 WHERE task_id=?1", rusqlite::params![id, res.to_string()]);
+    }
+
+    fn status(&self, id: &str) -> Value {
+        let db = lock(&self.db);
+        let row = db.query_row(
+            "SELECT status,decision,reason,program,args,result,created_at,updated_at FROM tasks WHERE task_id=?1",
+            rusqlite::params![id],
+            |r| -> rusqlite::Result<Value> {
+                Ok(json!({
+                    "task_id": id,
+                    "status": r.get::<_, String>(0)?,
+                    "decision": r.get::<_, Option<String>>(1)?,
+                    "reason": r.get::<_, Option<String>>(2)?,
+                    "program": r.get::<_, Option<String>>(3)?,
+                    "args": r.get::<_, Option<String>>(4)?,
+                    "result": r.get::<_, Option<String>>(5)?,
+                    "created_at": r.get::<_, String>(6)?,
+                    "updated_at": r.get::<_, String>(7)?
+                }))
+            },
+        );
+        row.unwrap_or_else(|_| json!({"task_id": id, "status": "inconnue"}))
+    }
+
+    // ---------- Exécution ----------
+    /// Programme + arguments séparés. Pas de shell, environnement minimal, délai limité.
+    /// Surveille l'arrêt d'urgence et l'annulation pendant l'exécution.
+    fn run(&self, id: &str, program: &str, args: &[String]) -> Value {
+        let start = Instant::now();
+        let mut cmd = Command::new(program);
+        cmd.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        for key in ["PATH", "HOME", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+                    "DBUS_SESSION_BUS_ADDRESS", "LANG"] {
+            if let Ok(v) = std::env::var(key) {
+                cmd.env(key, v);
+            }
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return json!({"executed": false, "error": format!("lancement impossible: {e}")}),
+        };
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    if self.estop.load(Ordering::SeqCst) || lock(&self.cancelled).contains(id) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return json!({"executed": true, "cancelled": true,
+                                      "duration_ms": start.elapsed().as_millis() as u64});
+                    }
+                    if start.elapsed() > TIMEOUT {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return json!({"executed": true, "timeout": true,
+                                      "duration_ms": start.elapsed().as_millis() as u64});
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => return json!({"executed": false, "error": format!("attente impossible: {e}")}),
+            }
+        }
+        match child.wait_with_output() {
+            Ok(o) => json!({
+                "executed": true, "timeout": false, "exit_code": o.status.code(),
+                "stdout": trunc(&o.stdout), "stderr": trunc(&o.stderr),
+                "duration_ms": start.elapsed().as_millis() as u64
+            }),
+            Err(e) => json!({"executed": false, "error": format!("lecture impossible: {e}")}),
+        }
+    }
+
+    fn execute_task(&self, id: &str, r: &Resolved) -> Value {
+        if !self.execute {
+            let res = json!({"executed": false});
+            self.set_result(id, &res);
+            self.set_status(id, "terminee", Some("dry-run: rien exécuté"));
+            return res;
+        }
+        self.set_status(id, "en_cours", None);
+        lock(&self.running).insert(id.to_string());
+        let res = self.run(id, &r.program, &r.args);
+        lock(&self.running).remove(id);
+        lock(&self.cancelled).remove(id);
+        self.set_result(id, &res);
+        let (status, detail) = if res["cancelled"] == true {
+            ("annulee", Some("interrompue"))
+        } else if res["executed"] == false {
+            ("echouee", Some("lancement impossible"))
+        } else if res["timeout"] == true {
+            ("echouee", Some("délai dépassé"))
+        } else if res["exit_code"].as_i64() == Some(0) {
+            ("terminee", None)
+        } else {
+            ("echouee", Some("code de sortie non nul"))
+        };
+        self.set_status(id, status, detail);
+        res
+    }
+
+    // ---------- Requêtes ----------
+    fn handle(&self, line: &str) -> Value {
+        let req: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(e) => return json!({"decision": "block", "reason": format!("JSON invalide: {e}")}),
+        };
+        self.purge_expired();
+        if req.get("emergency_stop").is_some() {
+            return self.emergency_stop();
+        }
+        if req.get("resume").is_some() {
+            self.estop.store(false, Ordering::SeqCst);
+            return json!({"decision": "resumed"});
+        }
+        if let Some(id) = req.get("confirm").and_then(Value::as_str) {
+            return self.confirm(id, &req);
+        }
+        if let Some(id) = req.get("cancel_task").and_then(Value::as_str) {
+            return self.cancel(id);
+        }
+        if let Some(id) = req.get("status").and_then(Value::as_str) {
+            return self.status(id);
+        }
+        self.submit(&req)
+    }
+
+    fn purge_expired(&self) {
+        let expired: Vec<String> = {
+            let mut p = lock(&self.pending);
+            let keys: Vec<String> = p.iter()
+                .filter(|(_, v)| v.at.elapsed() >= CONFIRM_TTL)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter().filter_map(|k| p.remove(&k).map(|v| v.task_id)).collect()
+        };
+        for t in expired {
+            self.set_status(&t, "annulee", Some("confirmation expirée"));
+        }
+    }
+
+    fn submit(&self, req: &Value) -> Value {
+        let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
+        let task_id = match req.get("task_id") {
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            _ => format!("auto-{n}"),
+        };
+        let action = match req.get("action").and_then(Value::as_str) {
+            Some(a) => a,
+            None => return json!({"task_id": task_id, "decision": "block", "reason": "action manquante"}),
+        };
+        let p = req.get("params").cloned().unwrap_or(Value::Null);
+        self.new_task(&task_id, action, &p);
+
+        if self.estop.load(Ordering::SeqCst) {
+            let why = "arrêt d'urgence actif (envoyer {\"resume\": true})";
+            self.set_decision(&task_id, "block", Some(why), None);
+            self.set_status(&task_id, "echouee", Some(why));
+            return json!({"task_id": task_id, "decision": "block", "reason": why});
+        }
+
+        match evaluate(&self.cat, action, &p) {
+            Decision::Allow(r) => {
+                self.set_decision(&task_id, "allow", None, Some(&r));
+                let res = self.execute_task(&task_id, &r);
+                merge(json!({"task_id": task_id, "decision": "allow", "dry_run": !self.execute,
+                             "program": r.program, "args": r.args}), res)
+            }
+            Decision::Confirm(r, why) => {
+                let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+                let cid = format!("c{n}-{nanos}");
+                self.set_decision(&task_id, "confirm", Some(&why), Some(&r));
+                self.set_status(&task_id, "a_confirmer", Some(&why));
+                let resp = json!({"task_id": task_id, "decision": "confirm", "dry_run": !self.execute,
+                                  "confirmation_id": cid, "program": r.program, "args": r.args,
+                                  "reason": why});
+                lock(&self.pending).insert(cid, Pending { r, task_id, at: Instant::now() });
+                resp
+            }
+            Decision::Block(why) => {
+                self.set_decision(&task_id, "block", Some(&why), None);
+                self.set_status(&task_id, "echouee", Some(&why));
+                json!({"task_id": task_id, "decision": "block", "reason": why})
+            }
+        }
+    }
+
+    fn confirm(&self, cid: &str, req: &Value) -> Value {
+        let yes = matches!(req.get("answer").and_then(Value::as_str), Some("yes") | Some("oui"));
+        let p = lock(&self.pending).remove(cid);
+        match p {
+            None => json!({"decision": "block", "reason": "confirmation inconnue ou expirée"}),
+            Some(p) if yes => {
+                let res = self.execute_task(&p.task_id, &p.r);
+                merge(json!({"task_id": p.task_id, "decision": "confirmed", "dry_run": !self.execute,
+                             "program": p.r.program, "args": p.r.args}), res)
+            }
+            Some(p) => {
+                self.set_status(&p.task_id, "annulee", Some("refusée par l'utilisateur"));
+                json!({"task_id": p.task_id, "decision": "cancelled"})
+            }
+        }
+    }
+
+    fn cancel(&self, id: &str) -> Value {
+        let found = {
+            let mut p = lock(&self.pending);
+            let key = p.iter().find(|(_, v)| v.task_id == id).map(|(k, _)| k.clone());
+            key.and_then(|k| p.remove(&k))
+        };
+        if let Some(p) = found {
+            self.set_status(&p.task_id, "annulee", Some("annulée avant confirmation"));
+            return json!({"task_id": id, "decision": "cancelled"});
+        }
+        if lock(&self.running).contains(id) {
+            lock(&self.cancelled).insert(id.to_string());
+            return json!({"task_id": id, "decision": "cancelling"});
+        }
+        json!({"task_id": id, "decision": "error", "reason": "tâche inconnue, terminée ou non annulable"})
+    }
+
+    fn emergency_stop(&self) -> Value {
+        self.estop.store(true, Ordering::SeqCst);
+        let drained: Vec<Pending> = lock(&self.pending).drain().map(|(_, v)| v).collect();
+        for p in &drained {
+            self.set_status(&p.task_id, "annulee", Some("arrêt d'urgence"));
+        }
+        let running = lock(&self.running).len();
+        json!({"decision": "emergency_stop", "pending_cancelled": drained.len(), "running_killed": running})
+    }
+}
+
+fn serve(eng: Arc<Engine>, stream: UnixStream) {
+    let mut writer = match stream.try_clone() {
+        Ok(w) => w,
+        Err(_) => return,
+    };
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let resp = eng.handle(&line);
+        if writeln!(writer, "{resp}").is_err() {
+            break;
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let execute = args.iter().any(|a| a == "--execute");
+    let catalog_path = args.iter().find(|a| !a.starts_with("--")).cloned()
+        .unwrap_or_else(|| "config/commands.toml".into());
+    let text = std::fs::read_to_string(&catalog_path)
+        .unwrap_or_else(|e| panic!("catalogue illisible ({catalog_path}): {e}"));
+    let cat = Catalog::from_toml_str(&text).expect("catalogue invalide");
+
+    let home = std::env::var("HOME").expect("HOME introuvable");
+    let dir = PathBuf::from(home).join(".pilote");
+    std::fs::create_dir_all(&dir).expect("impossible de créer ~/.pilote");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok();
+    let db_path = dir.join("journal.db");
+    let conn = Connection::open(&db_path).expect("journal illisible");
+    db_init(&conn).expect("journal: création des tables impossible");
+
+    let eng = Arc::new(Engine {
+        cat, execute,
+        db: Mutex::new(conn),
+        pending: Mutex::new(HashMap::new()),
+        running: Mutex::new(HashSet::new()),
+        cancelled: Mutex::new(HashSet::new()),
+        counter: AtomicU64::new(0),
+        estop: AtomicBool::new(false),
+    });
+
+    let path = socket_path();
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).expect("impossible de créer le socket");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok();
+    eprintln!("pilote-engine: {}, socket {}, journal {}",
+        if execute { "EXÉCUTION RÉELLE" } else { "DRY-RUN" }, path.display(), db_path.display());
+
+    for stream in listener.incoming().flatten() {
+        let eng = Arc::clone(&eng);
+        std::thread::spawn(move || serve(eng, stream));
+    }
+}

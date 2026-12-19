@@ -1,0 +1,9 @@
+[package]
+name = "pilote-engine"
+version = "0.0.1"
+edition = "2021"
+
+[dependencies]
+pilote-guard = { path = "../pilote-guard" }
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
