@@ -1,0 +1,52 @@
+# Catalogue des commandes autorisées.
+# Rien n'est exécuté en dehors de ce fichier. Arguments toujours séparés, jamais de shell.
+
+[folders]                      # alias -> chemin réel (~ = dossier personnel)
+downloads = "~/Téléchargements"
+documents = "~/Documents"
+pictures  = "~/Images"
+desktop   = "~/Bureau"
+
+[commands.date]
+level = "autorise"
+program = "date"
+args = []
+
+[commands.pwd]
+level = "autorise"
+program = "pwd"
+args = []
+
+[commands.notify]
+level = "autorise"
+program = "notify-send"
+args = ["--", "{title}", "{body}"]   # "--" empêche d'interpréter le texte comme une option
+[commands.notify.params.title]
+type = "string"
+max_len = 80
+[commands.notify.params.body]
+type = "string"
+max_len = 200
+
+[commands.set_volume]
+level = "autorise"
+program = "pactl"
+args = ["set-sink-volume", "@DEFAULT_SINK@", "{percent}%"]
+[commands.set_volume.params.percent]
+type = "integer"
+min = 0
+max = 100
+
+[commands.open_folder]
+level = "autorise"
+program = "xdg-open"
+args = ["{folder_path}"]             # résolu depuis [folders], jamais un chemin libre
+[commands.open_folder.params.folder]
+type = "enum_folder"                 # valeur = clé de [folders]
+
+[commands.move_to_trash]
+level = "confirmation"
+program = "gio"
+args = ["trash", "--", "{path}"]
+[commands.move_to_trash.params.path]
+type = "home_path"
