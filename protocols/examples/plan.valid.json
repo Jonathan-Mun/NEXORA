@@ -1,0 +1,1 @@
+{"plan_id":"p1","tasks":[{"id":"a","action":"date","params":{}},{"id":"b","action":"open_folder","params":{"folder":"documents"},"description":"Ouvrir Documents","depends_on":["a"]}]}
