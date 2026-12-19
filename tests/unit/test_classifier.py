@@ -97,3 +97,22 @@ def test_correction_et_annulation_exigent_une_tache_precedente():
               {"kind": "correction", "tasks": [{"action": "date", "params": {}}]}):
         with pytest.raises(ValueError):
             validate_output(d, pending=False, has_last_task=False)
+
+
+def test_open_app_connue():
+    out = validate_output({"kind": "order", "tasks": [{"action": "open_app", "params": {"app": "firefox"}}]},
+                          pending=False, has_last_task=False)
+    assert out["tasks"][0]["params"] == {"app": "firefox"}
+
+
+def test_open_app_inconnue_refusee():
+    with pytest.raises(ValueError):
+        validate_output({"kind": "order", "tasks": [{"action": "open_app", "params": {"app": "inconnue"}}]},
+                        pending=False, has_last_task=False)
+
+
+def test_le_classificateur_recoit_cwd_et_historique_utilisateur():
+    g, p = gw(json.dumps({"kind": "chat", "tasks": []}))
+    classify(g, "salut", {"cwd": "/tmp/x", "history": ["a", "b"], "last_task": "touch f"})
+    sent = json.loads(p.last.messages[-1]["content"])["context"]
+    assert sent["cwd"] == "/tmp/x" and sent["history"] == ["a", "b"] and sent["last_task"] == "touch f"

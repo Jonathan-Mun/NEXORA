@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -179,11 +180,49 @@ impl Engine {
         }
     }
 
+    /// Lance une application en arrière-plan : pas de délai, elle survit au moteur.
+    fn launch(&self, program: &str, args: &[String]) -> Value {
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        for key in ["PATH", "HOME", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+                    "DBUS_SESSION_BUS_ADDRESS", "LANG", "XAUTHORITY", "XDG_SESSION_TYPE",
+                    "XDG_CURRENT_DESKTOP"] {
+            if let Ok(v) = std::env::var(key) {
+                cmd.env(key, v);
+            }
+        }
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let pid = child.id();
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                json!({"executed": true, "detached": true, "pid": pid})
+            }
+            Err(e) => json!({"executed": false, "error": format!("lancement impossible: {e}")}),
+        }
+    }
+
     fn execute_task(&self, id: &str, r: &Resolved) -> Value {
         if !self.execute {
             let res = json!({"executed": false});
             self.set_result(id, &res);
             self.set_status(id, "terminee", Some("dry-run: rien exécuté"));
+            return res;
+        }
+        if r.detached {
+            let res = self.launch(&r.program, &r.args);
+            self.set_result(id, &res);
+            if res["executed"] == true {
+                self.set_status(id, "terminee", Some("lancée en arrière-plan"));
+            } else {
+                self.set_status(id, "echouee", Some("lancement impossible"));
+            }
             return res;
         }
         self.set_status(id, "en_cours", None);

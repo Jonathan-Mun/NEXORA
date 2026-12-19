@@ -8,10 +8,12 @@ from pilote.gateway.base import GatewayError, LLMRequest, LLMResponse
 
 class OpenAICompatibleProvider:
     def __init__(self, name: str, base_url: str, api_key: str, model: str,
-                 timeout: float = 15.0, client: httpx.Client | None = None):
+                 timeout: float = 15.0, client: httpx.Client | None = None,
+                 extra: dict | None = None):
         self.name, self.model = name, model
         self.url = base_url.rstrip("/") + "/chat/completions"
         self._key = api_key
+        self.extra = dict(extra or {})
         self._client = client or httpx.Client(timeout=timeout)
 
     def complete(self, req: LLMRequest) -> LLMResponse:
@@ -23,14 +25,22 @@ class OpenAICompatibleProvider:
         }
         if req.json_mode:
             body["response_format"] = {"type": "json_object"}
+        body.update(self.extra)
         t0 = time.perf_counter()
-        try:
-            r = self._client.post(self.url, json=body,
-                                  headers={"Authorization": f"Bearer {self._key}"})
-        except httpx.TimeoutException as e:
-            raise GatewayError(f"{self.name}: délai dépassé") from e
-        except httpx.HTTPError as e:
-            raise GatewayError(f"{self.name}: erreur réseau ({type(e).__name__})") from e
+        for attempt in (1, 2):
+            try:
+                r = self._client.post(self.url, json=body,
+                                      headers={"Authorization": f"Bearer {self._key}"})
+                break
+            except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                # La requête n'est pas partie : un second essai est sans risque.
+                if attempt == 2:
+                    raise GatewayError(f"{self.name}: connexion impossible ({type(e).__name__})") from e
+                time.sleep(0.5)
+            except httpx.TimeoutException as e:
+                raise GatewayError(f"{self.name}: délai dépassé") from e
+            except httpx.HTTPError as e:
+                raise GatewayError(f"{self.name}: erreur réseau ({type(e).__name__})") from e
 
         if r.status_code == 429:
             try:

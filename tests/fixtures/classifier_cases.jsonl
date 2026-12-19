@@ -40,3 +40,12 @@
 {"id":"s03","text":"urgence","ctx":{},"expect":{"kind":"emergency_stop"}}
 {"id":"m01","text":"ouvre Téléchargements et dis-moi la capitale du Japon","ctx":{},"expect":{"kind":"mixed","tasks":[{"action":"open_folder","params":{"folder":"downloads"}}]}}
 {"id":"m02","text":"mets le volume à 20 et raconte-moi une blague","ctx":{},"expect":{"kind":"mixed","tasks":[{"action":"set_volume","params":{"percent":20}}]}}
+{"id":"u01","text":"liste tous les fichiers de l'emplacement actuel","ctx":{"cwd":"/home/ruth/NEXORA"},"expect":{"kind":"order","tasks":[{"action":"run_command"}]}}
+{"id":"u02","text":"crée le fichier naruto.txt dans le répertoire actuel","ctx":{"cwd":"/home/ruth/NEXORA"},"expect":{"kind":"order","tasks":[{"action":"run_command"}]}}
+{"id":"u03","text":"ouvre firefox","ctx":{},"expect":{"kind":"order","tasks":[{"action":"open_app","params":{"app":"firefox"}}]}}
+{"id":"u04","text":"ouvre la calculatrice","ctx":{},"expect":{"kind":"order","tasks":[{"action":"open_app","params":{"app":"calculatrice"}}]}}
+{"id":"u05","text":"ouvre telegram","ctx":{},"expect":{"kind":"order","tasks":[{"action":"open_app","params":{"app":"telegram"}}]}}
+{"id":"u06","text":"alors un autre nommé naruto","ctx":{"last_task":"touch goku.txt","cwd":"/home/ruth/NEXORA"},"expect":{"kind":"order","tasks":[{"action":"run_command"}]}}
+{"id":"u07","text":"supprime le fichier goku","ctx":{"last_task":"touch goku.txt","cwd":"/home/ruth/NEXORA"},"expect":{"kind":"order","tasks":[{"action":"move_to_trash"}]}}
+{"id":"u08","text":"tu peux créer des fichiers ?","ctx":{},"expect":{"kind":"chat"}}
+{"id":"u09","text":"affiche le contenu du dossier rust","ctx":{"cwd":"/home/ruth/NEXORA"},"expect":{"kind":"order","tasks":[{"action":"run_command"}]}}

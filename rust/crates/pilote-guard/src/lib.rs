@@ -12,6 +12,8 @@ pub struct Catalog {
     pub folders: BTreeMap<String, String>,
     #[serde(default)]
     pub commands: BTreeMap<String, Command>,
+    #[serde(default)]
+    pub apps: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -22,6 +24,8 @@ pub struct Command {
     pub args: Vec<String>,
     #[serde(default)]
     pub params: BTreeMap<String, ParamSpec>,
+    #[serde(default)]
+    pub detached: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,6 +47,7 @@ impl Catalog {
 pub struct Resolved {
     pub program: String,
     pub args: Vec<String>,
+    pub detached: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -157,6 +162,17 @@ fn validate(
             }
             Ok(vec![(name.to_string(), p.to_string_lossy().into_owned())])
         }
+        "enum_app" => {
+            let key = v.as_str().ok_or(format!("{name}: nom d'application attendu"))?;
+            let program = cat
+                .apps
+                .get(key)
+                .ok_or(format!("{name}: application inconnue: {key}"))?;
+            Ok(vec![
+                (name.to_string(), key.to_string()),
+                (format!("{name}_program"), program.clone()),
+            ])
+        }
         other => Err(format!("type de paramètre inconnu dans le catalogue: {other}")),
     }
 }
@@ -246,7 +262,7 @@ pub fn evaluate_free(command: &str) -> Decision {
         "commande hors catalogue: confirmation explicite requise"
     };
     Decision::Confirm(
-        Resolved { program: argv[0].clone(), args: args.to_vec() },
+        Resolved { program: argv[0].clone(), args: args.to_vec(), detached: false },
         reason.into(),
     )
 }
@@ -295,7 +311,11 @@ pub fn evaluate(cat: &Catalog, action: &str, params: &Value) -> Decision {
             Err(e) => return Decision::Block(e),
         }
     }
-    let resolved = Resolved { program: cmd.program.clone(), args };
+    let program = match render(&cmd.program, &vals) {
+        Ok(p) => p,
+        Err(e) => return Decision::Block(e),
+    };
+    let resolved = Resolved { program, args, detached: cmd.detached };
     match cmd.level.as_str() {
         "autorise" => Decision::Allow(resolved),
         "confirmation" => Decision::Confirm(resolved, "confirmation explicite requise".into()),

@@ -82,6 +82,8 @@ def _interpret(tid: str, resp: dict, eng, confirm: Callable[[dict], bool] | None
     if d in ("allow", "confirmed"):
         if resp.get("dry_run"):
             return TaskOutcome(tid, "terminee", "simulation (dry-run)", resp, task_id)
+        if resp.get("detached"):
+            return TaskOutcome(tid, "terminee", "lancée en arrière-plan", resp, task_id)
         if resp.get("cancelled"):
             return TaskOutcome(tid, "annulee", "interrompue", resp, task_id)
         if resp.get("executed") is False:

@@ -2,7 +2,7 @@
 # du fournisseur avant de remplir "model" et d'activer "enabled".
 [gateway]
 timeout_seconds = 15
-order = ["fake"]            # plus tard : ["groq", "gemini", "openrouter"]
+order = ["groq"]            # plus tard : ["groq", "gemini", "openrouter"]
 
 [providers.fake]
 kind = "fake"
@@ -14,8 +14,9 @@ enabled = true
 kind = "openai_compatible"
 base_url = "https://api.groq.com/openai/v1"
 api_key_env = "GROQ_API_KEY"
-model = ""                  # à remplir après vérification
-enabled = false
+model = "openai/gpt-oss-20b"
+extra = { reasoning_effort = "low" }                  # à remplir après vérification
+enabled = true
 
 [providers.gemini]
 kind = "openai_compatible"

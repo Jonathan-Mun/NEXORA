@@ -50,3 +50,17 @@ program = "gio"
 args = ["trash", "--", "{path}"]
 [commands.move_to_trash.params.path]
 type = "home_path"
+
+# Applications que Pilote peut ouvrir (alias -> programme). Vérifier avec: which <programme>
+[apps]
+firefox = "firefox"
+calculatrice = "gnome-calculator"
+telegram = "telegram-desktop"
+
+[commands.open_app]
+level = "autorise"
+program = "{app_program}"
+args = []
+detached = true
+[commands.open_app.params.app]
+type = "enum_app"

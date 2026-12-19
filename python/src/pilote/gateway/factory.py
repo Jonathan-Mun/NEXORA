@@ -22,7 +22,8 @@ def build_gateway(models: dict | None = None) -> Gateway:
             if not key or not p.get("model"):
                 print(f"[gateway] {name} ignoré : clé ou modèle manquant", file=sys.stderr)
                 continue
-            providers.append(OpenAICompatibleProvider(name, p["base_url"], key, p["model"], timeout))
+            providers.append(OpenAICompatibleProvider(name, p["base_url"], key, p["model"], timeout,
+                                                      extra=p.get("extra")))
         else:
             print(f"[gateway] {name} ignoré : type inconnu {p['kind']!r}", file=sys.stderr)
     if not providers:

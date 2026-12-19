@@ -66,3 +66,24 @@ def test_delai_depasse():
 def test_reponses_invalides(payload):
     with pytest.raises(GatewayError):
         make(lambda r: httpx.Response(200, json=payload)).complete(REQ)
+
+
+def test_connexion_reessayee_une_fois():
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectError("réseau instable")
+        return ok(request)
+
+    assert make(handler).complete(REQ).text == "bonjour"
+    assert calls["n"] == 2
+
+
+def test_connexion_impossible_apres_deux_essais():
+    def handler(request):
+        raise httpx.ConnectError("hors ligne")
+
+    with pytest.raises(GatewayError, match="connexion impossible"):
+        make(handler).complete(REQ)

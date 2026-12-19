@@ -19,6 +19,8 @@ def say(resp: dict) -> str:
     if d in ("allow", "confirmed"):
         if resp.get("dry_run"):
             return f"Simulation : j'aurais exécuté « {cmd} »."
+        if resp.get("detached"):
+            return "Lancé."
         if resp.get("cancelled"):
             return "Interrompu."
         if resp.get("timeout"):
