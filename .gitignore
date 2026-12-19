@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+target/
+*.wav
+*.log
+.pilote/
