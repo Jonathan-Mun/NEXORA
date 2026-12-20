@@ -35,14 +35,16 @@ def connect() -> EngineClient:
 
 def main() -> None:
     try:
-        gateway = build_gateway()
+        gateway = build_gateway(role="classifier")
+        repair_gw = build_gateway(role="repair")
+        language_gw = build_gateway(role="language")
         eng = connect()
     except (RuntimeError, EngineError) as e:
         print(f"Erreur : {e}")
         return
     mode = "dry-run" if eng.submit("date").get("dry_run") else "EXÉCUTION RÉELLE"
     print(f"Pilote ({mode}). Dites « reprends » après un arrêt d'urgence, « quit » pour quitter.")
-    session = Session(gateway, eng, ask_confirmation)
+    session = Session(gateway, eng, ask_confirmation, repair_gateway=repair_gw, language_gateway=language_gw)
     try:
         while True:
             try:
