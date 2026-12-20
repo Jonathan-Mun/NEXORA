@@ -1,14 +1,15 @@
 //! Moteur Pilote : socket Unix -> Garde -> confirmation -> exécution, avec journal SQLite.
-//! Dry-run par défaut. Multi-clients. Annulation et arrêt d'urgence.
+//! Dry-run par défaut. Multi-clients. Annulation, arrêt d'urgence, progression en direct (sudo).
 
 use pilote_guard::{evaluate, Catalog, Decision, Resolved};
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,8 +17,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const SUDO_TIMEOUT: Duration = Duration::from_secs(1800);
 const CONFIRM_TTL: Duration = Duration::from_secs(60);
 const MAX_OUT: usize = 4000;
+const MAX_CAPTURE: usize = 1_000_000;
+const MAX_TAIL: usize = 1500;
+const MAX_STREAM_LINES: usize = 5000;
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"; // horodatage UTC
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -41,13 +46,127 @@ struct Engine {
     estop: AtomicBool,
 }
 
+fn askpass_path() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".pilote").join("askpass.sh")
+}
+
+// Fenêtre de saisie du mot de passe administrateur : le mot de passe ne passe jamais par Pilote.
+const ASKPASS: &str = r#"#!/bin/sh
+T="Pilote : mot de passe administrateur"
+if command -v zenity >/dev/null 2>&1; then exec zenity --password --title="$T"; fi
+if command -v kdialog >/dev/null 2>&1; then exec kdialog --password "$T"; fi
+if [ -x /usr/bin/ssh-askpass ]; then exec /usr/bin/ssh-askpass "$T"; fi
+exit 1
+"#;
+
 fn socket_path() -> PathBuf {
     let base = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(base).join("pilote.sock")
 }
 
+// ---------- Progression en direct ----------
+thread_local! {
+    static EMIT: RefCell<Option<Box<dyn Fn(Value)>>> = RefCell::new(None);
+}
+
+/// Envoie un message de progression au client de la connexion en cours (sans effet sinon).
+fn emit(v: Value) {
+    EMIT.with(|e| {
+        if let Some(f) = e.borrow().as_ref() {
+            f(v)
+        }
+    });
+}
+
+struct Capture {
+    buf: Arc<Mutex<Vec<u8>>>,
+    fresh: Arc<Mutex<Vec<u8>>>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+impl Capture {
+    /// Attend la fin de la lecture (2 s au plus : un processus fils peut garder le tube ouvert).
+    fn finish(&self) -> Vec<u8> {
+        let t = Instant::now();
+        while !self.handle.is_finished() && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        lock(&self.buf).clone()
+    }
+
+    /// Octets reçus depuis le dernier appel (pour la progression en direct).
+    fn take_fresh(&self) -> Vec<u8> {
+        std::mem::take(&mut *lock(&self.fresh))
+    }
+}
+
+/// Lit un tube en continu pour que la commande ne se bloque jamais sur un tampon plein.
+fn drain<R: std::io::Read + Send + 'static>(r: Option<R>, keep_fresh: bool) -> Capture {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let fresh = Arc::new(Mutex::new(Vec::new()));
+    let (b2, f2) = (Arc::clone(&buf), Arc::clone(&fresh));
+    let handle = std::thread::spawn(move || {
+        let Some(mut r) = r else { return };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match std::io::Read::read(&mut r, &mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    {
+                        let mut b = lock(&b2);
+                        if b.len() < MAX_CAPTURE {
+                            b.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                    if keep_fresh {
+                        let mut f = lock(&f2);
+                        if f.len() < MAX_CAPTURE {
+                            f.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    Capture { buf, fresh, handle }
+}
+
+/// Découpe le flux en lignes complètes (séparateurs \n et \r) ; le reste est gardé dans `carry`.
+fn split_lines(carry: &mut String, bytes: &[u8]) -> Vec<String> {
+    carry.push_str(&String::from_utf8_lossy(bytes));
+    let mut out = Vec::new();
+    while let Some(i) = carry.find(|c: char| c == '\n' || c == '\r') {
+        let line: String = carry.drain(..=i).collect();
+        let line = line.trim().to_string();
+        if !line.is_empty() {
+            out.push(line);
+        }
+    }
+    out
+}
+
+fn stream_out(id: &str, stream: &str, carry: &mut String, bytes: &[u8], sent: &mut usize) -> bool {
+    let mut any = false;
+    for line in split_lines(carry, bytes) {
+        if *sent >= MAX_STREAM_LINES {
+            break;
+        }
+        *sent += 1;
+        any = true;
+        let l: String = line.chars().take(300).collect();
+        emit(json!({"progress": true, "task_id": id, "stream": stream, "line": l}));
+    }
+    any
+}
+
 fn trunc(b: &[u8]) -> String {
     String::from_utf8_lossy(b).chars().take(MAX_OUT).collect()
+}
+
+fn trunc_tail(b: &[u8]) -> String {
+    let s = String::from_utf8_lossy(b);
+    let n = s.chars().count();
+    s.chars().skip(n.saturating_sub(MAX_TAIL)).collect()
 }
 
 fn merge(mut base: Value, extra: Value) -> Value {
@@ -133,25 +252,54 @@ impl Engine {
     }
 
     // ---------- Exécution ----------
-    /// Programme + arguments séparés. Pas de shell, environnement minimal, délai limité.
-    /// Surveille l'arrêt d'urgence et l'annulation pendant l'exécution.
+    /// Programme + arguments séparés. Pas de shell, environnement minimal.
+    /// sudo : délai de 30 min, mot de passe saisi dans une fenêtre du système, sortie diffusée en direct.
     fn run(&self, id: &str, program: &str, args: &[String]) -> Value {
         let start = Instant::now();
+        let sudo = program == "sudo";
+        let mut real_args: Vec<String> = Vec::new();
+        if sudo {
+            real_args.push("-A".to_string());
+            real_args.push("--".to_string());
+        }
+        real_args.extend(args.iter().cloned());
+        let limit = if sudo { SUDO_TIMEOUT } else { TIMEOUT };
         let mut cmd = Command::new(program);
-        cmd.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(&real_args)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         for key in ["PATH", "HOME", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
                     "DBUS_SESSION_BUS_ADDRESS", "LANG"] {
             if let Ok(v) = std::env::var(key) {
                 cmd.env(key, v);
             }
         }
+        if sudo {
+            for key in ["XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"] {
+                if let Ok(v) = std::env::var(key) {
+                    cmd.env(key, v);
+                }
+            }
+            cmd.env("SUDO_ASKPASS", askpass_path());
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return json!({"executed": false, "error": format!("lancement impossible: {e}")}),
         };
+        let out_cap = drain(child.stdout.take(), sudo);
+        let err_cap = drain(child.stderr.take(), sudo);
+        let (mut co, mut ce) = (String::new(), String::new());
+        let mut sent = 0usize;
+        let mut last_emit = Instant::now();
+        let code;
         loop {
             match child.try_wait() {
-                Ok(Some(_)) => break,
+                Ok(Some(status)) => {
+                    code = status.code();
+                    break;
+                }
                 Ok(None) => {
                     if self.estop.load(Ordering::SeqCst) || lock(&self.cancelled).contains(id) {
                         let _ = child.kill();
@@ -159,25 +307,47 @@ impl Engine {
                         return json!({"executed": true, "cancelled": true,
                                       "duration_ms": start.elapsed().as_millis() as u64});
                     }
-                    if start.elapsed() > TIMEOUT {
+                    if start.elapsed() > limit {
                         let _ = child.kill();
                         let _ = child.wait();
                         return json!({"executed": true, "timeout": true,
                                       "duration_ms": start.elapsed().as_millis() as u64});
+                    }
+                    if sudo {
+                        let mut any = stream_out(id, "out", &mut co, &out_cap.take_fresh(), &mut sent);
+                        any |= stream_out(id, "err", &mut ce, &err_cap.take_fresh(), &mut sent);
+                        if any {
+                            last_emit = Instant::now();
+                        } else if last_emit.elapsed() >= Duration::from_secs(5) {
+                            emit(json!({"progress": true, "task_id": id, "event": "alive",
+                                        "elapsed_s": start.elapsed().as_secs()}));
+                            last_emit = Instant::now();
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(e) => return json!({"executed": false, "error": format!("attente impossible: {e}")}),
             }
         }
-        match child.wait_with_output() {
-            Ok(o) => json!({
-                "executed": true, "timeout": false, "exit_code": o.status.code(),
-                "stdout": trunc(&o.stdout), "stderr": trunc(&o.stderr),
-                "duration_ms": start.elapsed().as_millis() as u64
-            }),
-            Err(e) => json!({"executed": false, "error": format!("lecture impossible: {e}")}),
+        let out = out_cap.finish();
+        let err = err_cap.finish();
+        if sudo {
+            stream_out(id, "out", &mut co, &out_cap.take_fresh(), &mut sent);
+            stream_out(id, "err", &mut ce, &err_cap.take_fresh(), &mut sent);
+            for (st, carry) in [("out", &co), ("err", &ce)] {
+                let t = carry.trim();
+                if !t.is_empty() && sent < MAX_STREAM_LINES {
+                    let l: String = t.chars().take(300).collect();
+                    emit(json!({"progress": true, "task_id": id, "stream": st, "line": l}));
+                }
+            }
         }
+        let (so, se) = if sudo { (trunc_tail(&out), trunc_tail(&err)) } else { (trunc(&out), trunc(&err)) };
+        json!({
+            "executed": true, "timeout": false, "exit_code": code,
+            "stdout": so, "stderr": se,
+            "duration_ms": start.elapsed().as_millis() as u64
+        })
     }
 
     /// Lance une application en arrière-plan : pas de délai, elle survit au moteur.
@@ -382,6 +552,15 @@ fn serve(eng: Arc<Engine>, stream: UnixStream) {
         Ok(w) => w,
         Err(_) => return,
     };
+    // Canal des messages de progression : même connexion, écrits avant la réponse finale.
+    if let Ok(ew) = stream.try_clone() {
+        let cell = RefCell::new(ew);
+        EMIT.with(|e| {
+            *e.borrow_mut() = Some(Box::new(move |v: Value| {
+                let _ = writeln!(cell.borrow_mut(), "{v}");
+            }));
+        });
+    }
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -401,12 +580,29 @@ fn main() {
         .unwrap_or_else(|| "config/commands.toml".into());
     let text = std::fs::read_to_string(&catalog_path)
         .unwrap_or_else(|e| panic!("catalogue illisible ({catalog_path}): {e}"));
-    let cat = Catalog::from_toml_str(&text).expect("catalogue invalide");
+    let mut cat = Catalog::from_toml_str(&text).expect("catalogue invalide");
+    let local = std::path::Path::new(&catalog_path).with_file_name("apps.local.toml");
+    if let Ok(t) = std::fs::read_to_string(&local) {
+        match Catalog::from_toml_str(&t) {
+            Ok(l) => {
+                let n = l.apps.len();
+                for (k, v) in l.apps {
+                    cat.apps.entry(k).or_insert(v);
+                }
+                eprintln!("pilote-engine: {n} applications locales chargées");
+            }
+            Err(e) => eprintln!("pilote-engine: apps.local.toml ignoré ({e})"),
+        }
+    }
 
     let home = std::env::var("HOME").expect("HOME introuvable");
     let dir = PathBuf::from(home).join(".pilote");
     std::fs::create_dir_all(&dir).expect("impossible de créer ~/.pilote");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok();
+    let askpass = dir.join("askpass.sh");
+    if std::fs::write(&askpass, ASKPASS).is_ok() {
+        std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o700)).ok();
+    }
     let db_path = dir.join("journal.db");
     let conn = Connection::open(&db_path).expect("journal illisible");
     db_init(&conn).expect("journal: création des tables impossible");
@@ -431,5 +627,19 @@ fn main() {
     for stream in listener.incoming().flatten() {
         let eng = Arc::clone(&eng);
         std::thread::spawn(move || serve(eng, stream));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_lines;
+
+    #[test]
+    fn decoupe_en_lignes_completes() {
+        let mut carry = String::new();
+        assert_eq!(split_lines(&mut carry, b"ab\ncd\re"), vec!["ab", "cd"]);
+        assert_eq!(carry, "e");
+        assert_eq!(split_lines(&mut carry, b"f\n\n  \ng"), vec!["ef"]);
+        assert_eq!(carry, "g");
     }
 }

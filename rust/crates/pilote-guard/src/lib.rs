@@ -179,7 +179,10 @@ fn validate(
 
 // ---------- Commandes libres (action "run_command") ----------
 const SHELL_META: &[char] = &[';', '&', '|', '>', '<', '`', '\n', '\r'];
-const SECRETS: &[&str] = &[".ssh", ".env", "/etc/shadow", "id_rsa", "id_ed25519"];
+const SECRETS: &[&str] = &[
+    ".ssh", ".env", "/etc/shadow", "id_rsa", "id_ed25519", ".gnupg", ".aws", ".kube", ".netrc",
+    "/proc/self", "/environ", "/etc/sudoers", "/etc/passwd", "logins.json", "cookies.sqlite",
+];
 const BLOCKED_PROGRAMS: &[&str] = &[
     "sudo", "su", "doas", "pkexec", "fdisk", "cfdisk", "parted", "wipefs",
     "sh", "bash", "zsh", "fish", "dash",
@@ -220,6 +223,96 @@ fn is_critical_target(t: &str) -> bool {
     false
 }
 
+// Lecture seule : exécutées sans confirmation (les secrets restent bloqués plus haut).
+const READ_ONLY: &[&str] = &[
+    "ls", "cat", "head", "tail", "wc", "grep", "find", "df", "du", "free", "uptime", "whoami",
+    "id", "uname", "hostname", "date", "pwd", "ps", "stat", "file", "which", "whereis", "lsblk",
+    "lscpu", "nproc", "basename", "dirname", "realpath", "readlink", "lsusb", "lspci", "echo",
+];
+const FIND_WRITES: &[&str] = &[
+    "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
+];
+
+fn is_read_only(prog: &str, args: &[String]) -> bool {
+    READ_ONLY.contains(&prog)
+        && (prog != "find" || !args.iter().any(|a| FIND_WRITES.contains(&a.as_str())))
+}
+
+/// Chemin strictement à l'intérieur du dossier personnel (vérification textuelle, sans '..').
+fn inside_home(arg: &str) -> bool {
+    if arg.starts_with('~') {
+        return false;
+    }
+    let Some(h) = home() else { return false };
+    let h = h.trim_end_matches('/').to_string();
+    let p = Path::new(arg);
+    if p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    let full = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(c) => c.join(p),
+            Err(_) => return false,
+        }
+    };
+    full.starts_with(&h) && full != Path::new(&h)
+}
+
+fn creation_in_home(args: &[String]) -> bool {
+    let paths: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    !paths.is_empty() && paths.iter().all(|p| inside_home(p))
+}
+
+// Sous sudo : programmes qui donnent un shell root ou touchent aux comptes.
+const SUDO_BLOCKED: &[&str] = &[
+    "sudo", "su", "doas", "pkexec", "visudo", "sudoedit", "passwd", "chpasswd", "usermod",
+    "useradd", "userdel", "adduser", "deluser", "env", "nice", "nohup", "timeout", "xargs",
+    "watch", "setsid", "stdbuf", "ionice", "chroot", "unshare", "nsenter", "busybox", "python",
+    "python3", "perl", "ruby", "node", "php", "lua", "awk", "gawk", "vi", "vim", "nano", "less",
+    "more", "man",
+];
+const ROOT_PROTECTED: &[&str] = &["rm", "mv", "chmod", "chown", "chgrp", "shred", "truncate"];
+
+/// sudo : toujours une confirmation. Le mot de passe est saisi par l'utilisateur dans une fenêtre
+/// du système, jamais par Pilote.
+fn evaluate_sudo(args: &[String]) -> Decision {
+    let Some(first) = args.first() else {
+        return Decision::Block("sudo sans commande".into());
+    };
+    if first.starts_with('-') {
+        return Decision::Block("options de sudo interdites (-i, -s, -S, -u...)".into());
+    }
+    let inner = base(first).to_lowercase();
+    if SUDO_BLOCKED.contains(&inner.as_str()) {
+        return Decision::Block(format!("programme interdit sous sudo: {inner}"));
+    }
+    if ROOT_PROTECTED.contains(&inner.as_str())
+        && args[1..].iter().filter(|a| !a.starts_with('-')).any(|a| is_critical_target(a))
+    {
+        return Decision::Block("cible critique interdite sous sudo".into());
+    }
+    let mut parts = Vec::new();
+    for a in args {
+        match shlex::try_quote(a) {
+            Ok(q) => parts.push(q.into_owned()),
+            Err(_) => return Decision::Block("argument invalide".into()),
+        }
+    }
+    match evaluate_free(&parts.join(" ")) {
+        Decision::Block(why) => Decision::Block(why),
+        Decision::Allow(r) | Decision::Confirm(r, _) => {
+            let mut a = vec![r.program];
+            a.extend(r.args);
+            Decision::Confirm(
+                Resolved { program: "sudo".into(), args: a, detached: false },
+                "droits administrateur : confirmation, puis mot de passe saisi dans une fenêtre du système".into(),
+            )
+        }
+    }
+}
+
 /// Commande libre : bloquée si absurde, sinon confirmation obligatoire.
 pub fn evaluate_free(command: &str) -> Decision {
     if command.trim().is_empty() || command.chars().count() > 500 {
@@ -240,6 +333,9 @@ pub fn evaluate_free(command: &str) -> Decision {
     }
     let prog = base(&argv[0]).to_lowercase();
     let args = &argv[1..];
+    if prog == "sudo" {
+        return evaluate_sudo(args);
+    }
     if BLOCKED_PROGRAMS.contains(&prog.as_str()) || prog.starts_with("mkfs") {
         return Decision::Block(format!("programme interdit: {prog}"));
     }
@@ -255,6 +351,11 @@ pub fn evaluate_free(command: &str) -> Decision {
         {
             return Decision::Block("opération récursive sur une cible critique".into());
         }
+    }
+    if is_read_only(&prog, args)
+        || (matches!(prog.as_str(), "touch" | "mkdir") && creation_in_home(args))
+    {
+        return Decision::Allow(Resolved { program: argv[0].clone(), args: args.to_vec(), detached: false });
     }
     let reason = if DANGEROUS.contains(&prog.as_str()) {
         "commande dangereuse: confirmation explicite requise"

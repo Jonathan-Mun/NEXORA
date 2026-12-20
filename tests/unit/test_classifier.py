@@ -116,3 +116,11 @@ def test_le_classificateur_recoit_cwd_et_historique_utilisateur():
     classify(g, "salut", {"cwd": "/tmp/x", "history": ["a", "b"], "last_task": "touch f"})
     sent = json.loads(p.last.messages[-1]["content"])["context"]
     assert sent["cwd"] == "/tmp/x" and sent["history"] == ["a", "b"] and sent["last_task"] == "touch f"
+
+
+def test_resolution_des_noms_d_application():
+    from pilote.agents.classifier import resolve_app
+    assert resolve_app("Firefox") == "firefox"
+    assert resolve_app("la calculatrice") == "calculatrice"
+    assert resolve_app("application_qui_n_existe_pas") is None
+    assert resolve_app(42) is None

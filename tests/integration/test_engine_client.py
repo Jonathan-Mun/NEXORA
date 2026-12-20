@@ -24,7 +24,7 @@ def test_sudo_bloque(eng):
 
 
 def test_confirmation_puis_refus(eng):
-    r = eng.submit("run_command", {"command": "ls /tmp"})
+    r = eng.submit("run_command", {"command": "kill 99999999"})
     assert r["decision"] == "confirm"
     assert eng.confirm(r["confirmation_id"], False)["decision"] == "cancelled"
     assert eng.status(r["task_id"])["status"] == "annulee"

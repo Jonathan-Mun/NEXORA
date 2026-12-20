@@ -17,14 +17,14 @@ fn block(d: &Decision) -> bool { matches!(d, Decision::Block(_)) }
     }
 }
 #[test] fn hors_catalogue_demande_confirmation() {
-    assert!(confirm(&run("ls /tmp")));
+    assert!(confirm(&run("htop")));
     assert!(confirm(&run("firefox")));
 }
 #[test] fn absurde_est_bloque() {
     for c in [
         "rm -rf /", "rm -rf /*", "rm -rf ~", "rm -rf ~/", "rm -fr /home", "rm -r /etc",
         "rm -rf --no-preserve-root /", "chmod -R 777 /", "chown -R x /usr",
-        "mkfs.ext4 /dev/sda1", "dd if=/dev/zero of=/dev/sda", "sudo ls", "bash -c ls",
+        "mkfs.ext4 /dev/sda1", "dd if=/dev/zero of=/dev/sda", "sudo bash -c ls", "bash -c ls",
         "cat ~/.ssh/id_rsa", "ls | grep a", "ls; rm x", "ls && ls", "echo $(whoami)", "echo a > b",
     ] {
         assert!(block(&run(c)), "{c} devrait être bloqué");

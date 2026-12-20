@@ -27,9 +27,11 @@ class Session:
         self.last_task_id: str | None = None
         self.last_desc: str | None = None
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, private: bool = False) -> None:
         self.out(f"pilote> {text}")
-        self.hist.append({"role": "assistant", "content": text})
+        # Une sortie de commande peut contenir des données privées : elle reste à l'écran.
+        self.hist.append({"role": "assistant",
+                          "content": "(résultat de la commande affiché à l'écran)" if private else text})
 
     def _run(self, c: dict) -> None:
         try:
@@ -38,7 +40,8 @@ class Session:
             self.say(f"Je ne peux pas exécuter cela : {e}")
             return
         for o in results.values():
-            self.say(describe(o))
+            shown = bool(o.response and (o.response.get("stdout") or "").strip())
+            self.say(describe(o), private=shown)
             self.last_task_id = o.task_id or self.last_task_id
         self.last_desc = _task_desc(c["tasks"][-1])
 

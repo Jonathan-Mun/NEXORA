@@ -4,12 +4,12 @@ import json, os, socket, uuid
 path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "pilote.sock")
 tests = [
     ("date", {}),
-    ("run_command", {"command": "ls /tmp"}),
+    ("run_command", {"command": "kill 99999999"}),
     ("run_command", {"command": "kill 99999999"}),
     ("move_to_trash", {"path": "~/Documents/test.txt"}),
     ("run_command", {"command": "rm -rf /"}),
     ("run_command", {"command": "rm -rf ~"}),
-    ("run_command", {"command": "sudo ls"}),
+    ("run_command", {"command": "sudo bash"}),
     ("run_command", {"command": "ls | grep a"}),
     ("run_command", {"command": "cat ~/.ssh/id_rsa"}),
 ]

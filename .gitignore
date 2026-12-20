@@ -6,3 +6,4 @@ target/
 *.wav
 *.log
 .pilote/
+config/apps.local.toml

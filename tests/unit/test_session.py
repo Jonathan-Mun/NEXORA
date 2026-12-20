@@ -78,10 +78,8 @@ def test_reponse_incomprehensible_n_est_pas_une_panne():
     assert "pas compris" in lines[0]
 
 
-def test_le_classificateur_recoit_le_dossier_courant_et_pas_les_reponses_de_langage():
-    s, lines, _ = make([json.dumps({"kind": "chat", "tasks": []}), "Tokyo.",
-                        json.dumps({"kind": "chat", "tasks": []}), "Ok."], {})
-    s.handle("capitale du Japon ?")
-    s.handle("merci")
-    sent = json.loads(s.gw.providers[0].last.messages[-1]["content"]) if False else None
-    assert sent is None   # (la vérification fine est faite dans test_classifier)
+def test_sortie_de_commande_non_envoyee_au_modele():
+    s, lines, _ = make([order("date", {})], {"date": OK})
+    s.handle("quelle heure est-il")
+    assert lines[0] == "pilote> Fait. sam."
+    assert all("sam." not in m["content"] for m in s.hist)

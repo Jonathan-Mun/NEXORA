@@ -28,6 +28,8 @@ def say(resp: dict) -> str:
         if resp.get("executed") is False:
             return f"Impossible de lancer : {resp.get('error')}."
         if resp.get("exit_code") == 0:
+            if resp.get("program") == "sudo":
+                return "Terminé avec succès."
             out = (resp.get("stdout") or "").strip()
             return f"Fait. {out}" if out else "Fait."
         return f"Échec (code {resp.get('exit_code')}) : {(resp.get('stderr') or '').strip()}"

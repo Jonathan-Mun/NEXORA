@@ -19,7 +19,7 @@ def eng():
 def test_plan_reel_avec_blocage_et_dependance(eng):
     plan = {"plan_id": "it1", "tasks": [
         {"id": "a", "action": "date", "params": {}},
-        {"id": "b", "action": "run_command", "params": {"command": "sudo ls"}},
+        {"id": "b", "action": "run_command", "params": {"command": "sudo bash"}},
         {"id": "c", "action": "pwd", "params": {}, "depends_on": ["b"]},
     ]}
     r = run_plan(plan, eng)

@@ -30,7 +30,7 @@ t = tid(); send(A, {"task_id": t, "action": "sudo", "params": {}})
 check("journal: sudo échouée", send(B, {"status": t})["status"] == "echouee")
 
 # 2. annulation d'une tâche en attente de confirmation
-t = tid(); r = send(A, {"task_id": t, "action": "run_command", "params": {"command": "ls /tmp"}})
+t = tid(); r = send(A, {"task_id": t, "action": "run_command", "params": {"command": "kill 99999999"}})
 check("confirmation demandée", r["decision"] == "confirm")
 check("cancel_task (autre client)", send(B, {"cancel_task": t})["decision"] == "cancelled")
 check("confirmation périmée refusée", send(A, {"confirm": r["confirmation_id"], "answer": "oui"})["decision"] == "block")
@@ -60,8 +60,13 @@ else:
     print("SKIP tests de processus réels (moteur en dry-run, relancer avec --execute)")
 
 send(B, {"resume": True})   # l'arrêt du test 4 est encore actif
+if execute_mode:
+    r = send(A, {"task_id": tid(), "action": "run_command", "params": {"command": "ls -R /usr/share"}})
+    check("sortie volumineuse sans blocage", r.get("executed") and not r.get("timeout")
+          and r.get("duration_ms", 99999) < 4500, f"({r.get('duration_ms')} ms)")
+
 # 5. arrêt d'urgence : confirmations en attente + refus des nouvelles actions
-t = tid(); send(A, {"task_id": t, "action": "run_command", "params": {"command": "ls /tmp"}})
+t = tid(); send(A, {"task_id": t, "action": "run_command", "params": {"command": "kill 99999999"}})
 r = send(B, {"emergency_stop": True})
 check("emergency_stop annule les confirmations", r["pending_cancelled"] >= 1, str(r))
 check("journal: annulée par l'arrêt", send(A, {"status": t})["status"] == "annulee")

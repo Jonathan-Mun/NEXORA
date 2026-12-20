@@ -9,15 +9,32 @@ from pilote.gateway.base import GatewayError, LLMRequest
 from pilote.stubs.classifier import _norm
 
 
-def _apps() -> set[str]:
-    try:
-        text = (ROOT / "config" / "commands.toml").read_text(encoding="utf-8")
-        return set(tomllib.loads(text).get("apps", {}))
-    except OSError:
-        return set()
+def _load_apps() -> set[str]:
+    names: set[str] = set()
+    for f in ("commands.toml", "apps.local.toml"):
+        try:
+            names |= set(tomllib.loads((ROOT / "config" / f).read_text(encoding="utf-8")).get("apps", {}))
+        except (OSError, tomllib.TOMLDecodeError):
+            pass
+    return names
 
 
-APPS = _apps()
+APPS = _load_apps()
+
+
+def resolve_app(spoken) -> str | None:
+    """Nom dit par l'utilisateur -> alias du registre (None si inconnu ou ambigu)."""
+    if not isinstance(spoken, str):
+        return None
+    n = _norm(spoken)
+    for art in ("la ", "le ", "les ", "l'", "un ", "une "):
+        if n.startswith(art):
+            n = n[len(art):]
+    n = n.strip().replace(" ", "-")
+    if n in APPS:
+        return n
+    cands = [x for x in APPS if n and (n in x or x in n) and min(len(n), len(x)) >= 4]
+    return cands[0] if len(cands) == 1 else None
 KINDS = {"order", "chat", "mixed", "confirmation", "cancel", "correction", "emergency_stop", "unclear"}
 FOLDERS = {"downloads", "documents", "pictures", "desktop"}
 PARAMS = {
@@ -49,8 +66,8 @@ Actions autorisées et paramètres exacts :
 - notify {"title": texte, "body": texte}
 - set_volume {"percent": entier}
 - open_folder {"folder": "downloads"|"documents"|"pictures"|"desktop"}
-- open_app {"app": __APPS__} : ouvre une application ("ouvre firefox", "lance la calculatrice").
-  Application absente de cette liste : kind chat.
+- open_app {"app": nom de l'application tel que l'utilisateur le dit} : ouvre une application installée
+  ("ouvre firefox", "lance la calculatrice"). Le nom est vérifié localement.
 - run_command {"command": texte} : commande Linux, voir les règles ci-dessous
 - move_to_trash {"path": chemin absolu} : met un fichier à la corbeille
 
@@ -65,6 +82,9 @@ Règles de run_command :
 - Supprimer un fichier : move_to_trash avec le chemin absolu = context.cwd + "/" + nom du fichier (jamais rm).
   Si le nom est donné sans extension, reprends celui de context.last_task s'il correspond.
 
+Droits administrateur : pour installer, mettre à jour ou configurer le système, préfixe la commande par sudo
+(« installe vlc » -> "sudo apt install -y vlc"). L'utilisateur confirmera, puis saisira son mot de passe lui-même
+dans une fenêtre du système : tu ne le demandes jamais et tu ne le manipules jamais.
 Dossiers : Téléchargements = downloads, Documents = documents, Images ou Photos = pictures, Bureau = desktop.
 « affiche », « montre », « va dans » ou « ouvre » suivi d'un dossier = open_folder.
 Toute demande qui correspond à une action est un order, même formulée librement.
@@ -73,7 +93,7 @@ Une question sur tes capacités (« tu peux créer des fichiers ? ») est chat.
 Si la demande ne correspond à aucune action, réponds kind chat.
 Extrais fidèlement les valeurs demandées, sans les corriger."""
 
-SYSTEM_PROMPT = _PROMPT.replace("__APPS__", " | ".join(f'"{a}"' for a in sorted(APPS)) or "aucune")
+SYSTEM_PROMPT = _PROMPT
 
 
 def _extract_json(text: str) -> str:
@@ -93,8 +113,10 @@ def _check_params(action: str, p) -> None:
             if v not in FOLDERS:
                 raise ValueError(f"open_folder: dossier inconnu {v!r}")
         elif action == "open_app":
-            if v not in APPS:
+            canon = resolve_app(v)
+            if canon is None:
                 raise ValueError(f"open_app: application inconnue {v!r}")
+            p[k] = canon
         elif not isinstance(v, str) or not v.strip() or len(v) > 500:
             raise ValueError(f"{action}.{k}: texte non vide (500 max) attendu")
 

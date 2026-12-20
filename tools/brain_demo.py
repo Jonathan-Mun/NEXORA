@@ -6,7 +6,7 @@ plan = {"plan_id": "demo", "tasks": [
     {"id": "heure", "action": "date", "params": {}, "description": "Donner l'heure"},
     {"id": "dossier", "action": "pwd", "params": {}, "depends_on": ["heure"]},
     {"id": "liste", "action": "run_command", "params": {"command": "ls /tmp"}, "description": "Lister /tmp"},
-    {"id": "interdit", "action": "run_command", "params": {"command": "sudo ls"}},
+    {"id": "interdit", "action": "run_command", "params": {"command": "sudo bash"}},
     {"id": "suite", "action": "date", "params": {}, "depends_on": ["interdit"]},
 ]}
 
