@@ -53,7 +53,7 @@ fn askpass_path() -> PathBuf {
 // Fenêtre de saisie du mot de passe administrateur : le mot de passe ne passe jamais par Pilote.
 const ASKPASS: &str = r#"#!/bin/sh
 T="Pilote : mot de passe administrateur"
-if command -v zenity >/dev/null 2>&1; then exec zenity --password --title="$T"; fi
+if command -v zenity >/dev/null 2>&1; then exec zenity --password --title="$T" 2>/dev/null; fi
 if command -v kdialog >/dev/null 2>&1; then exec kdialog --password "$T"; fi
 if [ -x /usr/bin/ssh-askpass ]; then exec /usr/bin/ssh-askpass "$T"; fi
 exit 1
@@ -361,7 +361,8 @@ impl Engine {
             .process_group(0);
         for key in ["PATH", "HOME", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
                     "DBUS_SESSION_BUS_ADDRESS", "LANG", "XAUTHORITY", "XDG_SESSION_TYPE",
-                    "XDG_CURRENT_DESKTOP"] {
+                    "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "XDG_DATA_DIRS",
+                    "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
             if let Ok(v) = std::env::var(key) {
                 cmd.env(key, v);
             }
