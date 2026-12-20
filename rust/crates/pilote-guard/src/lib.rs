@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
+mod access;
+
 #[derive(Debug, Deserialize)]
 pub struct Catalog {
     #[serde(default)]
@@ -187,6 +189,7 @@ const BLOCKED_PROGRAMS: &[&str] = &[
     "sudo", "su", "doas", "pkexec", "fdisk", "cfdisk", "parted", "wipefs",
     "sh", "bash", "zsh", "fish", "dash",
 ];
+#[allow(dead_code)]
 const DANGEROUS: &[&str] = &[
     "rm", "mv", "cp", "kill", "killall", "pkill", "apt", "apt-get", "dpkg", "snap",
     "flatpak", "pip", "pip3", "npm", "cargo", "curl", "wget", "ssh", "scp", "rsync",
@@ -234,8 +237,9 @@ const FIND_WRITES: &[&str] = &[
 ];
 
 fn is_read_only(prog: &str, args: &[String]) -> bool {
-    READ_ONLY.contains(&prog)
-        && (prog != "find" || !args.iter().any(|a| FIND_WRITES.contains(&a.as_str())))
+    (READ_ONLY.contains(&prog)
+        && (prog != "find" || !args.iter().any(|a| FIND_WRITES.contains(&a.as_str()))))
+        || access::extra_read_only(prog, args)
 }
 
 /// Chemin strictement à l'intérieur du dossier personnel (vérification textuelle, sans '..').
@@ -357,20 +361,22 @@ pub fn evaluate_free(command: &str) -> Decision {
     {
         return Decision::Allow(Resolved { program: argv[0].clone(), args: args.to_vec(), detached: false });
     }
-    let reason = if DANGEROUS.contains(&prog.as_str()) {
-        "commande dangereuse: confirmation explicite requise"
-    } else {
-        "commande hors catalogue: confirmation explicite requise"
-    };
-    Decision::Confirm(
-        Resolved { program: argv[0].clone(), args: args.to_vec(), detached: false },
-        reason.into(),
-    )
+    let resolved = Resolved { program: argv[0].clone(), args: args.to_vec(), detached: false };
+    match access::needs_confirmation(&prog, args) {
+        Some(why) => Decision::Confirm(resolved, why.into()),
+        None => Decision::Allow(resolved),
+    }
 }
 
 pub fn evaluate(cat: &Catalog, action: &str, params: &Value) -> Decision {
     if let Some(p) = denied(action) {
         return Decision::Block(format!("motif interdit dans l'action: {p}"));
+    }
+    if action == "write_file" {
+        return access::write_file(params);
+    }
+    if action == "open_url" {
+        return access::open_url(params);
     }
     if action == "run_command" {
         let only_command = params.as_object().is_some_and(|o| o.len() == 1);

@@ -12,13 +12,14 @@ fn confirm(d: &Decision) -> bool { matches!(d, Decision::Confirm(..)) }
 fn block(d: &Decision) -> bool { matches!(d, Decision::Block(_)) }
 
 #[test] fn dangereux_demande_confirmation() {
-    for c in ["rm fichier.txt", "kill 1234", "mv a.txt b.txt", "apt install vlc", "curl https://exemple.com", "shutdown now"] {
+    for c in ["rm fichier.txt", "mv a.txt b.txt", "cp a b", "rsync -a a b", "shutdown now", "python3 x.py", "sed -i s/a/b/ f"] {
         assert!(confirm(&run(c)), "{c} devrait demander confirmation");
     }
 }
-#[test] fn hors_catalogue_demande_confirmation() {
-    assert!(confirm(&run("htop")));
-    assert!(confirm(&run("firefox")));
+#[test] fn le_reste_est_libre() {
+    for c in ["htop", "firefox", "kill 1234", "curl https://exemple.com", "apt install vlc", "chmod 600 a", "git status", "systemctl restart ssh"] {
+        assert!(matches!(run(c), Decision::Allow(_)), "{c} devrait être libre");
+    }
 }
 #[test] fn absurde_est_bloque() {
     for c in [
