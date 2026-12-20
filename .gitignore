@@ -7,3 +7,9 @@ target/
 *.log
 .pilote/
 config/apps.local.toml
+rust/target/
+.pytest_cache/
+.upgrade_backup/
+pilote_upgrade*.py
+pilote_fix_env.py
+*.bak
