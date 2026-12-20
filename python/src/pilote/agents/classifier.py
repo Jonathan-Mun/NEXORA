@@ -35,13 +35,16 @@ def resolve_app(spoken) -> str | None:
         return n
     cands = [x for x in APPS if n and (n in x or x in n) and min(len(n), len(x)) >= 4]
     return cands[0] if len(cands) == 1 else None
-KINDS = {"order", "chat", "mixed", "confirmation", "cancel", "correction", "emergency_stop", "unclear"}
+KINDS = {"order", "chat", "mixed", "confirmation", "cancel", "correction", "emergency_stop", "unclear", "investigate"}
 FOLDERS = {"downloads", "documents", "pictures", "desktop"}
 PARAMS = {
     "date": set(), "pwd": set(),
     "notify": {"title", "body"}, "set_volume": {"percent"}, "open_folder": {"folder"},
     "open_app": {"app"}, "run_command": {"command"}, "move_to_trash": {"path"},
+    "write_file": {"path", "content"}, "open_url": {"url"},
 }
+OPTIONAL = {"write_file": {"mode"}, "open_url": {"browser"}}
+BROWSERS = {"brave", "firefox", "chromium", "google-chrome", "vivaldi", "opera", "epiphany"}
 STOP_WORDS = {"stop", "arrete", "arrete tout", "urgence"}
 
 _PROMPT = """Tu es le classificateur de Pilote, un assistant vocal qui pilote un PC Linux.
@@ -85,6 +88,33 @@ Règles de run_command :
 Droits administrateur : pour installer, mettre à jour ou configurer le système, préfixe la commande par sudo
 (« installe vlc » -> "sudo apt install -y vlc"). L'utilisateur confirmera, puis saisira son mot de passe lui-même
 dans une fenêtre du système : tu ne le demandes jamais et tu ne le manipules jamais.
+- write_file {"path": chemin dans le dossier personnel, "content": texte COMPLET, "mode": "create"|"append"|"overwrite"}
+  écrit un texte dans un fichier (mode create par défaut). Utilise-le dès qu'un contenu doit être mis dans un fichier :
+  « crée un fichier avec la liste de ... », « mets ça dans notes.txt ». Écris toi-même le contenu complet dans "content"
+  (plusieurs lignes autorisées) ; ne passe jamais par sed ni echo. Le contenu cité plus haut dans context.history ou
+  dans la conversation doit être repris tel quel.
+- open_url {"url": adresse https complète, "browser": "brave"|"firefox"|"chromium"|"google-chrome" (facultatif)} :
+  ouvre un site (« ouvre youtube sur brave » -> {"url": "https://youtube.com", "browser": "brave"}). Jamais xdg-open
+  ni le nom d'un navigateur dans run_command.
+- kind investigate {"goal": "la demande reformulée"} (tasks vide) : toute demande qui exige de CHERCHER, FILTRER ou ANALYSER
+  avec plusieurs étapes dépendantes ou un résultat à interpréter : « ai-je des films dans Téléchargements ? », « quels fichiers
+  prennent le plus de place ? », « quel processus ralentit le PC ? ». Toute question qui demande UNE VALEUR à extraire (« combien de Go libres ? », « quel pourcentage de CPU ? », « quel processus
+  consomme le plus ? », « liste les fichiers mp4 du dossier Téléchargements ») est un investigate, jamais un order : le
+  résultat doit être lu et résumé. Un order sert aux actions (créer, ouvrir, installer, lancer) et à l'affichage brut
+  explicitement demandé (« affiche df -h »). Dans run_command, utilise des chemins ABSOLUS (context.home et
+  context.dossiers : le vrai dossier Téléchargements), jamais ~, $HOME ni *.
+- Rechercher une information sur le web (score, météo, actualité) : open_url vers
+  https://www.google.com/search?q=termes+séparés+par+des+plus (navigateur cité par l'utilisateur, sinon sans "browser").
+- context.recent sert seulement de référence : ne rejoue JAMAIS une action qui y figure sans demande explicite de la refaire.
+Diagnostic du système : « quel processus consomme le plus » -> run_command "ps aux --sort=-%cpu" (mémoire :
+"ps aux --sort=-%mem") ; état d'un service -> "systemctl status nom" ; paquet installé -> "dpkg -s nom" ;
+réseau -> "ip addr" ; journaux -> "journalctl -n 50 --no-pager" ; espace disque -> "df -h". Ces lectures sont libres.
+context.last_assistant_question est le dernier message de Pilote (question, site proposé) : « oui », « celui-là »,
+« sur brave » s'y rapportent ; reprends son adresse. Un site à ouvrir est TOUJOURS open_url avec l'adresse https
+complète (« ouvre-le sur brave » après avoir parlé de laliga.com -> open_url {url: https://www.laliga.com, browser: brave}),
+jamais open_app (qui lance seulement le programme, sans site). Comprends les demandes libres et
+incomplètes en t'appuyant sur context.history.
+context.recent liste les dernières actions avec leur résultat : « corrige », « réessaie », « refais » s'y rapportent.
 Dossiers : Téléchargements = downloads, Documents = documents, Images ou Photos = pictures, Bureau = desktop.
 « affiche », « montre », « va dans » ou « ouvre » suivi d'un dossier = open_folder.
 Toute demande qui correspond à une action est un order, même formulée librement.
@@ -103,8 +133,8 @@ def _extract_json(text: str) -> str:
 
 
 def _check_params(action: str, p) -> None:
-    if not isinstance(p, dict) or set(p) != PARAMS[action]:
-        raise ValueError(f"{action}: paramètres attendus {sorted(PARAMS[action])}")
+    if not isinstance(p, dict) or not (PARAMS[action] <= set(p) <= PARAMS[action] | OPTIONAL.get(action, set())):
+        raise ValueError(f"{action}: paramètres attendus {sorted(PARAMS[action])} (+ optionnels {sorted(OPTIONAL.get(action, []))})")
     for k, v in p.items():
         if action == "set_volume":
             if isinstance(v, bool) or not isinstance(v, int):
@@ -117,6 +147,15 @@ def _check_params(action: str, p) -> None:
             if canon is None:
                 raise ValueError(f"open_app: application inconnue {v!r}")
             p[k] = canon
+        elif action == "write_file" and k == "content":
+            if not isinstance(v, str) or len(v) > 20000:
+                raise ValueError("write_file.content: texte de 20000 caractères maximum")
+        elif action == "write_file" and k == "mode":
+            if v not in ("create", "append", "overwrite"):
+                raise ValueError("write_file.mode: create, append ou overwrite")
+        elif action == "open_url" and k == "browser":
+            if v not in BROWSERS:
+                raise ValueError(f"open_url.browser inconnu: {v!r}")
         elif not isinstance(v, str) or not v.strip() or len(v) > 500:
             raise ValueError(f"{action}.{k}: texte non vide (500 max) attendu")
 
@@ -137,6 +176,12 @@ def validate_output(data, pending: bool, has_last_task: bool) -> dict:
         clean.append({"action": t["action"], "params": t["params"],
                       "description": str(t.get("description", ""))[:300]})
     out: dict = {"kind": kind, "tasks": clean}
+    if kind == "investigate":
+        g = data.get("goal")
+        if clean or not isinstance(g, str) or not g.strip():
+            raise ValueError("investigate exige goal (texte) et aucune tâche")
+        out["goal"] = g.strip()[:400]
+        return out
     if kind in ("order", "mixed", "correction") and not clean:
         raise ValueError(f"{kind} exige au moins une tâche")
     if kind in ("chat", "confirmation", "cancel", "emergency_stop", "unclear") and clean:
@@ -165,7 +210,10 @@ def classify(gateway, text: str, ctx: dict | None = None) -> dict:
             {"role": "user", "content": json.dumps(
                 {"context": {"pending_confirmation": pending, "last_task": last,
                              "cwd": ctx.get("cwd"),
-                             "history": list(ctx.get("history", []))[-4:]},
+                             "recent": list(ctx.get("recent", []))[-5:],
+                             "home": ctx.get("home"), "dossiers": ctx.get("dossiers"),
+                             "history": list(ctx.get("history", []))[-8:],
+                             "last_assistant_question": ctx.get("last_assistant")},
                  "text": text}, ensure_ascii=False)}]
     error = "inconnue"
     for _ in range(2):

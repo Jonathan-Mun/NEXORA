@@ -13,7 +13,7 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "stub"
 if mode == "llm":
     from pilote.agents.classifier import classify as _c
     from pilote.gateway.factory import build_gateway
-    gw = build_gateway()
+    gw = build_gateway(order=[sys.argv[2]] if len(sys.argv) > 2 else None)
     agent = lambda text, ctx: _c(gw, text, ctx)
 else:
     from pilote.stubs.classifier import classify as _s
