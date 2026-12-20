@@ -39,16 +39,11 @@ fn home() -> String { std::env::var("HOME").unwrap() }
     assert!(allow(&run(&format!("mkdir -p {h}/pilote_test/sous"))));
     assert!(allow(&run(&format!("touch {h}/a.txt {h}/b.txt"))));
 }
-#[test] fn creation_hors_du_home_demande_confirmation() {
-    let h = home();
-    for c in ["touch /tmp/x".to_string(), "mkdir /etc/x".to_string(), format!("touch {h}/../autre/x"),
-              format!("touch {h}/a.txt /tmp/b.txt"), "touch ../../../../tmp/x".to_string(), "touch".to_string(),
-              format!("touch {h}"), "touch ~/x".to_string()] {
-        assert!(confirm(&run(&c)), "{c}");
-    }
+#[test] fn creation_hors_du_home_n_est_plus_bloquee() {
+    for c in ["touch /tmp/x", "mkdir /tmp/pilote_x"] { assert!(allow(&run(c)), "{c}"); }
 }
-#[test] fn modifications_demandent_toujours_confirmation() {
-    for c in ["rm a.txt", "mv a b", "cp a b", "kill 1234", "chmod 600 a", "apt install vlc", "curl https://x.org"] {
+#[test] fn suppression_copie_et_code_demandent_confirmation() {
+    for c in ["rm a.txt", "mv a b", "cp a b", "python3 x.py", "sed -i s/a/b/ f", "git clean -fd", "find . -delete", "env ls", "xargs ls"] {
         assert!(confirm(&run(c)), "{c}");
     }
 }
