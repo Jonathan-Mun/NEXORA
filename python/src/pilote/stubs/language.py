@@ -31,6 +31,8 @@ def say(resp: dict) -> str:
             if resp.get("program") == "sudo":
                 return "Terminé avec succès."
             out = (resp.get("stdout") or "").strip()
-            return f"Fait. {out}" if out else "Fait."
-        return f"Échec (code {resp.get('exit_code')}) : {(resp.get('stderr') or '').strip()}"
+            from pilote.agents.repair import shorten
+            return f"Fait. {shorten(out)}" if out else "Fait."
+        from pilote.agents.repair import clean
+        return f"Échec (code {resp.get('exit_code')}) : {clean(resp.get('stderr') or '', 3, 300) or 'aucun détail'}"
     return f"Réponse inattendue du moteur : {resp}"

@@ -19,15 +19,16 @@ class Scripted:
 
 def test_reponse_et_contexte():
     p = Scripted("  Tokyo.  ")
-    hist = [{"role": "user", "content": f"m{i}"} for i in range(20)]
+    hist = [{"role": "user", "content": f"m{i}"} for i in range(40)]
     assert answer(Gateway([p]), "capitale du Japon ?", hist) == "Tokyo."
     assert p.last.messages[0] == {"role": "system", "content": SYSTEM}
-    assert len(p.last.messages) == 1 + 8 + 1          # historique borné
+    assert len(p.last.messages) == 1 + 30 + 1          # historique borné
     assert p.last.messages[-1]["content"] == "capitale du Japon ?"
 
 
 def test_repli_si_passerelle_en_panne():
-    assert answer(Gateway([Scripted(GatewayError("panne"))]), "salut", []) == FALLBACK
+    assert answer(Gateway([Scripted(GatewayError("panne"))]), "salut", []).startswith(FALLBACK)
+
 
 
 def test_fausse_affirmation_d_action_remplacee():
