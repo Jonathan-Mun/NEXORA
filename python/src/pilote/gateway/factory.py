@@ -1,4 +1,7 @@
-"""Construit la passerelle depuis config/models.toml et .env."""
+"""Construit les passerelles depuis config/models.toml et .env.
+
+Un fournisseur = un modèle chez un hébergeur (ex. groq = gpt-oss-20b, groq_strong = gpt-oss-120b).
+Un rôle (classifier, repair, language) choisit sa propre liste de fournisseurs, dans l'ordre de repli."""
 import sys
 
 from pilote.config import api_key, load_models
@@ -7,13 +10,14 @@ from pilote.gateway.providers.fake import FakeProvider
 from pilote.gateway.providers.openai_compatible import OpenAICompatibleProvider
 
 
-def build_gateway(models: dict | None = None) -> Gateway:
+def build_gateway(models: dict | None = None, role: str | None = None, order: list[str] | None = None) -> Gateway:
     cfg = models or load_models()
     timeout = cfg.get("gateway", {}).get("timeout_seconds", 15)
+    names = order or cfg.get("roles", {}).get(role or "", None) or cfg.get("gateway", {}).get("order", [])
     providers = []
-    for name in cfg.get("gateway", {}).get("order", []):
+    for name in names:
         p = cfg.get("providers", {}).get(name)
-        if not p or not p.get("enabled"):
+        if not p or (not p.get("enabled") and not order):
             continue
         if p["kind"] == "fake":
             providers.append(FakeProvider(name))

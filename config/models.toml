@@ -1,22 +1,42 @@
-# Les identifiants de modèles changent souvent : à vérifier dans la documentation
-# du fournisseur avant de remplir "model" et d'activer "enabled".
+# Un « fournisseur » = un modèle chez un hébergeur. Les rôles choisissent leur liste, dans l'ordre de repli.
 [gateway]
-timeout_seconds = 15
-order = ["groq"]            # plus tard : ["groq", "gemini", "openrouter"]
+timeout_seconds = 30
+order = ["groq"]
+
+# Rôles : le classificateur reste rapide ; la réparation et la conversation utilisent le modèle plus puissant,
+# avec repli sur le petit modèle si le quota du grand est atteint.
+[roles]
+classifier = ["groq_strong", "groq"]
+investigator = ["groq_strong", "groq"]
+repair = ["groq_strong", "groq"]
+language = ["groq_strong", "groq"]
 
 [providers.fake]
 kind = "fake"
-enabled = true
+enabled = false
 
-# Les trois fournisseurs réels parlent le format "openai_compatible" :
-# un seul client suffira, seuls l'adresse, la clé et le modèle changent.
 [providers.groq]
 kind = "openai_compatible"
 base_url = "https://api.groq.com/openai/v1"
 api_key_env = "GROQ_API_KEY"
 model = "openai/gpt-oss-20b"
-extra = { reasoning_effort = "low" }                  # à remplir après vérification
+extra = { reasoning_effort = "low" }
 enabled = true
+
+[providers.groq_strong]
+kind = "openai_compatible"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+model = "openai/gpt-oss-120b"
+extra = { reasoning_effort = "low" }
+enabled = true
+
+[providers.groq_qwen]
+kind = "openai_compatible"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+model = "qwen/qwen3.8-27b"
+enabled = false
 
 [providers.gemini]
 kind = "openai_compatible"
