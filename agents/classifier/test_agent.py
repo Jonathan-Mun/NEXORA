@@ -86,3 +86,52 @@ def test_offline_run_stop():
     assert res.claimed_by_agent["kind"] == "emergency_stop"
     assert res.claimed_by_agent["target_modules"] == ["core-guard"]
     assert res.claimed_by_agent["dispatch"][0]["agent"] == "core-guard"
+
+
+def test_email_forces_confirmation_even_with_envoi_typo():
+    raw = {
+        "kind": "order",
+        "tasks": [
+            {
+                "action": "browser_task",
+                "params": {"goal": "Envoi d'un mail avec un poème à maman (monique@gmail....)", "site": "https://mail.google.com"},
+                "description": "Préparer envoi e-mail",
+            }
+        ],
+    }
+    validated = validate_output(raw, pending=False, has_last_task=False)
+    assert validated["tasks"][0]["params"]["requires_confirmation"] is True
+    assert route_to_module(validated) == ["browser"]
+    dispatch = build_dispatch_plan(validated)
+    assert dispatch[0]["requires_confirmation"] is True
+
+
+def test_detect_missing_info_incomplete_email():
+    from pilote.agents.classifier import detect_missing_info
+    cls_out = {
+        "kind": "order",
+        "tasks": [
+            {
+                "action": "browser_task",
+                "params": {"goal": "Préparer l'envoi d'un mail à maman (monique@gmail....)", "site": "https://mail.google.com", "requires_confirmation": True},
+                "description": "Préparer envoi e-mail",
+            }
+        ],
+    }
+    missing = detect_missing_info(cls_out, "envoi un mail à ma maman, son mail ce monique@gmail....")
+    assert missing is not None
+    assert "recipient_email" in missing["missing_fields"]
+    assert "monique@gmail...." in missing["question"]
+
+    # Adresse complète -> aucune demande d'info supplémentaire
+    complete_out = {
+        "kind": "order",
+        "tasks": [
+            {
+                "action": "browser_task",
+                "params": {"goal": "Préparer l'envoi d'un mail à monique@gmail.com", "site": "https://mail.google.com", "requires_confirmation": True},
+                "description": "Préparer envoi e-mail",
+            }
+        ],
+    }
+    assert detect_missing_info(complete_out, "envoi un mail à monique@gmail.com") is None
