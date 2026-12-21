@@ -42,6 +42,14 @@ class OpenAICompatibleProvider:
             except httpx.HTTPError as e:
                 raise GatewayError(f"{self.name}: erreur réseau ({type(e).__name__})") from e
 
+        if r.status_code == 400 and req.json_mode and "response_format" in body:
+            # Certains modèles échouent en « mode JSON » strict (JSON invalide, appel d'outil) : nouvel essai libre.
+            # L'extraction et la validation du JSON se font localement, côté agent.
+            body.pop("response_format")
+            try:
+                r = self._client.post(self.url, json=body, headers={"Authorization": f"Bearer {self._key}"})
+            except httpx.HTTPError as e:
+                raise GatewayError(f"{self.name}: erreur réseau ({type(e).__name__})") from e
         if r.status_code == 429:
             try:
                 wait = float(r.headers.get("retry-after", "30"))
