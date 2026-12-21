@@ -1,0 +1,16 @@
+{
+  "id": "classifier",
+  "name": "Classificateur (pièce maîtresse)",
+  "owner": "Jonathan",
+  "status": "partial",
+  "language": "python",
+  "model_role": "classifier",
+  "entrypoint": "agents/classifier/agent.py",
+  "test": "agents/classifier/test_agent.py",
+  "shared_contracts": [
+    "plan.schema.json",
+    "task.schema.json",
+    "model_call.schema.json"
+  ],
+  "independent_cli": "python -m pilote.agents.standalone --agent classifier --interactive"
+}
