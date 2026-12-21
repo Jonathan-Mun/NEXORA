@@ -80,3 +80,15 @@ def test_l_enquete_voit_le_plus_gros_fichier():
     investigate(Gateway([p]), "plus gros fichier ?", lambda c: {"status": "ok", "output": big}, {})
     seen = json.loads(p.last.messages[-1]["content"])["sortie"]
     assert "gros_film.mkv" in seen
+
+
+def test_l_enquete_peut_lancer_un_logiciel_apres_avoir_cherche():
+    p = Scripted(cmd("find /v -name *17*"), json.dumps({"launch": "vlc --fullscreen /v/ep17.mkv"}), final("Épisode 17 lancé."))
+    calls = []
+    def run(c, launch=False):
+        calls.append((c, launch))
+        return {"status": "ok", "output": "/v/ep17.mkv"}
+    shown = []
+    assert investigate(Gateway([p]), "lance l'épisode 17", run, {}, show=shown.append) == "Épisode 17 lancé."
+    assert calls == [("find /v -name *17*", False), ("vlc --fullscreen /v/ep17.mkv", True)]
+    assert shown[-1].startswith("lancer : vlc")

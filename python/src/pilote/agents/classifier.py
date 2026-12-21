@@ -41,7 +41,7 @@ PARAMS = {
     "date": set(), "pwd": set(),
     "notify": {"title", "body"}, "set_volume": {"percent"}, "open_folder": {"folder"},
     "open_app": {"app"}, "run_command": {"command"}, "move_to_trash": {"path"},
-    "write_file": {"path", "content"}, "open_url": {"url"},
+    "write_file": {"path", "content"}, "open_url": {"url"}, "launch_program": {"command"},
 }
 OPTIONAL = {"write_file": {"mode"}, "open_url": {"browser"}}
 BROWSERS = {"brave", "firefox", "chromium", "google-chrome", "vivaldi", "opera", "epiphany"}
@@ -90,6 +90,10 @@ Règles de run_command :
 Droits administrateur : pour installer, mettre à jour ou configurer le système, préfixe la commande par sudo
 (« installe vlc » -> "sudo apt install -y vlc"). L'utilisateur confirmera, puis saisira son mot de passe lui-même
 dans une fenêtre du système : tu ne le demandes jamais et tu ne le manipules jamais.
+- launch_program {"command": texte} : lance un LOGICIEL (graphique ou durable) en arrière-plan, indépendant du terminal, puis
+  Pilote vérifie que son processus existe. Pour tout logiciel : « lance vlc », « ouvre l'épisode 17 avec vlc en plein écran »
+  -> {"command": "vlc --fullscreen /chemin/absolu/fichier.mp4"} ; « avec mpv » -> mpv. Jamais nohup, setsid, & ni run_command
+  pour un logiciel. Si le fichier n'est pas connu avec certitude, kind investigate (il le cherchera puis le lancera).
 - write_file {"path": chemin dans le dossier personnel, "content": texte COMPLET, "mode": "create"|"append"|"overwrite"}
   écrit un texte dans un fichier (mode create par défaut). Utilise-le dès qu'un contenu doit être mis dans un fichier :
   « crée un fichier avec la liste de ... », « mets ça dans notes.txt ». Écris toi-même le contenu complet dans "content"
