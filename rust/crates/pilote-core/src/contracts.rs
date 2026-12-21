@@ -7,6 +7,7 @@ pub enum TaskStatus {
     Pending,
     Running,
     AwaitingConfirmation,
+    AwaitingInfo,
     Completed,
     Failed,
     Cancelled,
@@ -45,6 +46,8 @@ pub struct ResultEnvelope {
     pub verified_by_system: bool,
     pub objective_reached: bool,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_info: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
