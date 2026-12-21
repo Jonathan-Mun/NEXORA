@@ -3,6 +3,8 @@ ou réponse de Langage. La session garde le contexte : dernières actions, leur 
 import json
 import os
 import re
+import shlex
+import subprocess
 import time
 import uuid
 from typing import Callable
@@ -25,10 +27,43 @@ def describe(outcome) -> str:
 
 
 def _task_desc(task: dict) -> str:
-    if task["action"] == "run_command":
+    if task["action"] in ("run_command", "launch_program"):
         return task["params"]["command"]
     p = {k: (v if k != "content" else f"<{len(v)} caractères>") for k, v in task["params"].items()}
     return f"{task['action']} {json.dumps(p, ensure_ascii=False)}"
+
+
+def _alive(pid, name: str) -> bool:
+    """Le processus existe-t-il ? Par son pid (si encore vivant) ou par son nom (programmes qui se relancent)."""
+    try:
+        if isinstance(pid, int) and os.path.exists(f"/proc/{pid}"):
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+                if f.read().rsplit(")", 1)[-1].split()[0] != "Z":          # Z = terminé, pas encore récupéré
+                    return True
+        return bool(name) and subprocess.run(["pgrep", "-x", name[:15]], capture_output=True, timeout=2).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def verify_launch(name: str, pid, timeout: float = 6.0, step: float = 0.5, clock=time.monotonic, sleep=time.sleep) -> bool:
+    """Attend jusqu'à timeout que le processus apparaisse (un logiciel peut mettre quelques secondes à démarrer)."""
+    end = clock() + timeout
+    while True:
+        if _alive(pid, name):
+            return True
+        if clock() >= end:
+            return False
+        sleep(step)
+
+
+def _program_of(task: dict) -> str:
+    p = task["params"]
+    if task["action"] in ("run_command", "launch_program"):
+        try:
+            return os.path.basename(shlex.split(p["command"])[0])
+        except (ValueError, IndexError):
+            return ""
+    return str(p.get("app") or p.get("browser") or "") if task["action"] == "open_app" else ""
 
 
 def _failure_of(outcome, task: dict, goal: str) -> dict | None:
@@ -87,6 +122,8 @@ class Session:
             if o.status == "echouee" and (o.response or {}).get("exit_code"):
                 self.say(f"Échec (code {o.response['exit_code']}) : "
                          f"{clean(o.response.get('stderr') or '', 3, 300) or 'aucun détail'}")
+            elif o.status == "terminee" and (o.response or {}).get("detached"):
+                self.say(self._launched(task, o.response))
             else:
                 self.say(describe(o), private=shown)
             self.last_task_id = o.task_id or self.last_task_id
@@ -96,6 +133,15 @@ class Session:
         self.last_failure = failure
         if failure and depth < MAX_REPAIRS:
             self._repair(failure, depth + 1)
+
+    def _launched(self, task: dict, resp: dict) -> str:
+        name = _program_of(task)
+        if task["action"] == "open_url":
+            return "Lancé."
+        if verify_launch(name, resp.get("pid")):
+            return f"Lancé et vérifié : {name or 'le programme'} tourne (pid {resp.get('pid')})."
+        return (f"Lancé, mais je ne trouve aucun processus « {name} » : il s'est peut-être fermé aussitôt ou a échoué. "
+                f"Essayez « vérifie si {name} tourne ».")
 
     def _repair(self, failure: dict, depth: int) -> None:
         d = diagnose(self.repair_gw, failure, self.recent)
@@ -110,10 +156,11 @@ class Session:
                            **({"depends_on": [f"r{i - 1}"]} if i > 1 else {})} for i, t in enumerate(tasks, 1)]}
         self._execute(plan, tasks, failure["goal"], depth)
 
-    def _step(self, command: str) -> dict:
+    def _step(self, command: str, launch: bool = False) -> dict:
         """Une étape de l'enquêteur : Garde (+ confirmation) puis exécution ; renvoie statut et sortie."""
         plan = {"plan_id": str(uuid.uuid4()),
-                "tasks": [{"id": "e1", "action": "run_command", "params": {"command": normalize(command)}, "description": "enquête"}]}
+                "tasks": [{"id": "e1", "action": "launch_program" if launch else "run_command",
+                   "params": {"command": normalize(command)}, "description": "enquête"}]}
         try:
             o = run_plan(plan, self.eng, confirm=self.confirm_fn)["e1"]
         except ValueError as e:
@@ -121,6 +168,9 @@ class Session:
         r = o.response or {}
         self._remember(command, o)
         self.last_task_id = o.task_id or self.last_task_id
+        if o.status == "terminee" and r.get("detached"):
+            task = {"action": "launch_program", "params": {"command": normalize(command)}}
+            return {"status": "ok", "output": self._launched(task, r)}
         if o.status == "terminee":
             return {"status": "ok", "output": r.get("stdout") or r.get("stderr") or ""}
         if r.get("exit_code") is not None:
@@ -137,7 +187,7 @@ class Session:
 
     def _run(self, c: dict, goal: str) -> None:
         for t in c["tasks"]:
-            if t["action"] == "run_command":
+            if t["action"] in ("run_command", "launch_program"):
                 t["params"]["command"] = normalize(t["params"]["command"])
         try:
             plan = plan_from_classification(c)
