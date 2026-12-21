@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Appel Modèle NEXORA",
+  "type": "object",
+  "required": ["call_id", "request_id", "task_id", "model_role", "provider", "model", "status"],
+  "additionalProperties": false,
+  "properties": {
+    "call_id": { "type": "string", "minLength": 1 },
+    "request_id": { "type": "string", "minLength": 1 },
+    "task_id": { "type": ["string", "null"] },
+    "model_role": {
+      "enum": ["planner", "classifier", "execution", "vision", "browser", "investigator", "repair", "language", "stt", "tts", "synthesis"]
+    },
+    "provider": { "type": "string", "minLength": 1 },
+    "model": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["queued", "running", "completed", "failed", "cancelled"] },
+    "latency_ms": { "type": ["integer", "null"], "minimum": 0 },
+    "tokens_in": { "type": ["integer", "null"], "minimum": 0 },
+    "tokens_out": { "type": ["integer", "null"], "minimum": 0 }
+  }
+}

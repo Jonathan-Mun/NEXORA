@@ -1,0 +1,10 @@
+{
+  "request_id": "REQ-001",
+  "task_id": "TASK-002",
+  "agent": "vision",
+  "status": "success",
+  "claimed_by_agent": { "observation": "Firefox est ouvert" },
+  "verified_by_system": true,
+  "objective_reached": true,
+  "error": null
+}

@@ -1,0 +1,13 @@
+{
+  "request_id": "REQ-009",
+  "capture_ref": "/tmp/nexora_frame_001.png",
+  "screen": { "width": 1920, "height": 1080 },
+  "parallelizable": true,
+  "regions": [
+    { "id": "roi_nav", "label": "barre_navigation", "x": 0, "y": 0, "w": 1920, "h": 120 }
+  ],
+  "elements": [
+    { "type": "address_bar", "x": 450, "y": 65, "confidence": 0.96, "roi_id": "roi_nav" }
+  ],
+  "next_step_requires_new_capture": false
+}

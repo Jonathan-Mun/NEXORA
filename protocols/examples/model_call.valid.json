@@ -1,0 +1,12 @@
+{
+  "call_id": "CALL-004",
+  "request_id": "REQ-001",
+  "task_id": "TASK-003",
+  "model_role": "execution",
+  "provider": "groq_strong",
+  "model": "openai/gpt-oss-120b",
+  "status": "completed",
+  "latency_ms": 412,
+  "tokens_in": 680,
+  "tokens_out": 145
+}

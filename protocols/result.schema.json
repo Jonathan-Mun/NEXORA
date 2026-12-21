@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Résultat vérifié NEXORA",
+  "type": "object",
+  "required": ["request_id", "task_id", "agent", "status", "claimed_by_agent", "verified_by_system", "objective_reached"],
+  "additionalProperties": false,
+  "properties": {
+    "request_id": { "type": "string", "minLength": 1 },
+    "task_id": { "type": "string", "minLength": 1 },
+    "agent": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["success", "failed", "blocked", "cancelled"] },
+    "claimed_by_agent": { "type": "object" },
+    "verified_by_system": { "type": "boolean" },
+    "objective_reached": { "type": "boolean" },
+    "error": { "type": ["string", "null"] }
+  }
+}

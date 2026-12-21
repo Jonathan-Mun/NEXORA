@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Contrat Vision ROI NEXORA",
+  "type": "object",
+  "required": ["request_id", "capture_ref", "screen", "regions", "elements"],
+  "additionalProperties": false,
+  "properties": {
+    "request_id": { "type": "string", "minLength": 1 },
+    "capture_ref": { "type": "string", "minLength": 1 },
+    "screen": {
+      "type": "object",
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "parallelizable": { "type": "boolean" },
+    "objective": { "type": "string" },
+    "regions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "x", "y", "w", "h"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "x": { "type": "integer", "minimum": 0 },
+          "y": { "type": "integer", "minimum": 0 },
+          "w": { "type": "integer", "minimum": 1 },
+          "h": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "elements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "x", "y"],
+        "properties": {
+          "type": { "type": "string" },
+          "x": { "type": "integer" },
+          "y": { "type": "integer" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "roi_id": { "type": "string" }
+        }
+      }
+    },
+    "next_step_requires_new_capture": { "type": "boolean" }
+  }
+}
