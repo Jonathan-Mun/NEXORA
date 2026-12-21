@@ -26,7 +26,7 @@ fn block(d: &Decision) -> bool { matches!(d, Decision::Block(_)) }
         "rm -rf /", "rm -rf /*", "rm -rf ~", "rm -rf ~/", "rm -fr /home", "rm -r /etc",
         "rm -rf --no-preserve-root /", "chmod -R 777 /", "chown -R x /usr",
         "mkfs.ext4 /dev/sda1", "dd if=/dev/zero of=/dev/sda", "sudo bash -c ls", "bash -c ls",
-        "cat ~/.ssh/id_rsa", "ls | grep a", "ls; rm x", "ls && ls", "echo $(whoami)", "echo a > b",
+        "cat ~/.ssh/id_rsa", "ls | bash", "echo $(whoami)", "echo a > /etc/x", "echo `id`", "cat < a", "sleep 1 &",
     ] {
         assert!(block(&run(c)), "{c} devrait être bloqué");
     }

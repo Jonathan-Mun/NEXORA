@@ -48,7 +48,7 @@ fn home() -> String { std::env::var("HOME").unwrap() }
     }
 }
 #[test] fn les_interdits_absolus_ne_changent_pas() {
-    for c in ["sudo bash", "rm -rf /", "rm -rf ~", "bash -c ls", "ls | grep a", "cat a > b", "mkfs.ext4 /dev/sda1"] {
+    for c in ["sudo bash", "rm -rf /", "rm -rf ~", "bash -c ls", "ls | bash", "cat a > /etc/x", "mkfs.ext4 /dev/sda1"] {
         assert!(block(&run(c)), "{c}");
     }
 }

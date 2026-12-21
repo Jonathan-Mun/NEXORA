@@ -34,3 +34,12 @@ def test_shorten():
     t = "\n".join("x" * 300 for _ in range(50))
     out = shorten(t)
     assert out.count("\n") == 30 and out.endswith("(+20 lignes)") and len(out.splitlines()[0]) == 160
+
+
+def test_les_enchainements_sont_conserves(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert paths.normalize("ps aux --sort=-%cpu | head -n 5") == "ps aux --sort=-%cpu | head -n 5"
+    assert paths.normalize("ls ~/x 2>/dev/null | wc -l") == f"ls {tmp_path}/x 2>/dev/null | wc -l"
+    assert paths.normalize("echo a > ~/f.txt") == f"echo a > {tmp_path}/f.txt"
+    assert paths.normalize("ls a&&ls b") == "ls a&&ls b"            # forme non réécrivable : inchangée
+    assert paths.normalize('grep "a|b" f') == 'grep "a|b" f'

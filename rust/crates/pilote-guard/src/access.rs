@@ -133,8 +133,9 @@ pub fn open_url(params: &Value) -> Decision {
 pub const FREE_ACCESS: bool = true;
 
 const ALWAYS_CONFIRM: &[&str] = &[
-    "rm", "rmdir", "unlink", "shred", "truncate", "mv", "cp", "rsync", "dd", "install", "ln",
-    "shutdown", "reboot", "poweroff", "halt",
+    "rm", "rmdir", "unlink", "shred", "truncate", "mv", "cp", "rsync", "dd", "install", "ln", "tee",
+    "shutdown", "reboot", "poweroff", "halt", "ufw", "iptables", "nft", "chattr", "swapoff", "mkswap", "modprobe", "rmmod",
+    "insmod", "sysctl", "update-grub", "grub-install",
 ];
 // Programmes qui en lancent d'autres ou exécutent du code : sans confirmation, ils contourneraient le Garde.
 const RUN_ARBITRARY: &[&str] = &[
@@ -160,4 +161,274 @@ pub fn needs_confirmation(prog: &str, args: &[String]) -> Option<&'static str> {
         return Some("git destructif: confirmation requise");
     }
     None
+}
+
+// ---------------------------------------------------------------------------------------------
+// Enchaînements : |  ||  &&  ;  et redirections > >> 2> (vers le dossier personnel).
+// Chaque étape est contrôlée séparément par le Garde ; le texte exécuté est RECONSTRUIT ici avec des
+// arguments entre guillemets : le shell ne voit que des littéraux et nos opérateurs, aucune injection possible.
+// ---------------------------------------------------------------------------------------------
+
+pub fn absolute_block(prog: &str, args: &[String]) -> Option<String> {
+    if matches!(prog, "killall5" | "init" | "telinit") {
+        return Some(format!("programme interdit: {prog}"));
+    }
+    if matches!(prog, "kill" | "pkill" | "killall") && matches!(args.last().map(String::as_str), Some("1" | "-1")) {
+        return Some("signal envoyé à init ou à tous les processus: interdit".into());
+    }
+    None
+}
+
+#[derive(Debug)]
+enum Tok {
+    Word(String),
+    Op(String),
+}
+
+#[allow(unused_assignments)]
+fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
+    let c: Vec<char> = s.chars().collect();
+    let (n, mut i) = (c.len(), 0);
+    let mut toks = Vec::new();
+    let (mut cur, mut has) = (String::new(), false);
+    macro_rules! flush {
+        () => {
+            if has {
+                toks.push(Tok::Word(std::mem::take(&mut cur)));
+                has = false;
+            }
+        };
+    }
+    while i < n {
+        match c[i] {
+            '\'' => {
+                has = true;
+                i += 1;
+                while i < n && c[i] != '\'' {
+                    cur.push(c[i]);
+                    i += 1;
+                }
+                if i >= n {
+                    return Err("guillemet non fermé".into());
+                }
+                i += 1;
+            }
+            '"' => {
+                has = true;
+                i += 1;
+                while i < n && c[i] != '"' {
+                    if c[i] == '\\' && i + 1 < n && matches!(c[i + 1], '"' | '\\' | '$' | '`') {
+                        cur.push(c[i + 1]);
+                        i += 2;
+                    } else {
+                        cur.push(c[i]);
+                        i += 1;
+                    }
+                }
+                if i >= n {
+                    return Err("guillemet non fermé".into());
+                }
+                i += 1;
+            }
+            '\\' => {
+                if i + 1 >= n {
+                    return Err("antislash final".into());
+                }
+                cur.push(c[i + 1]);
+                has = true;
+                i += 2;
+            }
+            ' ' | '\t' => {
+                flush!();
+                i += 1;
+            }
+            '|' => {
+                flush!();
+                if i + 1 < n && c[i + 1] == '|' {
+                    toks.push(Tok::Op("||".into()));
+                    i += 2;
+                } else {
+                    toks.push(Tok::Op("|".into()));
+                    i += 1;
+                }
+            }
+            '&' => {
+                flush!();
+                if i + 1 < n && c[i + 1] == '&' {
+                    toks.push(Tok::Op("&&".into()));
+                    i += 2;
+                } else {
+                    return Err("« & » seul (arrière-plan) interdit".into());
+                }
+            }
+            ';' => {
+                flush!();
+                toks.push(Tok::Op(";".into()));
+                i += 1;
+            }
+            '>' => {
+                let mut op = String::new();
+                if has && cur.len() == 1 && cur.chars().all(|d| d.is_ascii_digit()) {
+                    op.push_str(&cur);
+                    cur.clear();
+                    has = false;
+                } else {
+                    flush!();
+                }
+                op.push('>');
+                i += 1;
+                if i < n && c[i] == '>' {
+                    op.push('>');
+                    i += 1;
+                }
+                if i < n && c[i] == '&' {
+                    op.push('&');
+                    i += 1;
+                    while i < n && c[i].is_ascii_digit() {
+                        op.push(c[i]);
+                        i += 1;
+                    }
+                }
+                toks.push(Tok::Op(op));
+            }
+            '<' | '`' | '\n' | '\r' | '\0' => return Err("caractère shell interdit (<, `, saut de ligne)".into()),
+            '$' if i + 1 < n && c[i + 1] == '(' => return Err("substitution $(...) interdite".into()),
+            ch => {
+                cur.push(ch);
+                has = true;
+                i += 1;
+            }
+        }
+    }
+    flush!();
+    Ok(toks)
+}
+
+/// Chemin d'écriture autorisé : dans le dossier personnel, ni caché, ni secret, ni fichier de configuration sensible.
+fn writable_path(p: &str) -> Result<(), String> {
+    let low = p.to_lowercase();
+    if let Some(s) = SECRETS.iter().find(|s| low.contains(**s)) {
+        return Err(format!("accès interdit: {s}"));
+    }
+    if !inside_home(p) {
+        return Err(format!("écriture autorisée seulement dans le dossier personnel: {p}"));
+    }
+    if p.split('/').any(|c| c.starts_with('.') && c.len() > 1 && c != "..") {
+        return Err("fichiers et dossiers cachés interdits en écriture".into());
+    }
+    let name = p.rsplit('/').next().unwrap_or("").to_lowercase();
+    if SENSITIVE_NAMES.iter().any(|n| name.trim_start_matches('.') == *n) {
+        return Err("fichier de configuration sensible interdit".into());
+    }
+    Ok(())
+}
+
+struct Stage {
+    words: Vec<String>,
+    redirs: Vec<(String, Option<String>)>,
+}
+
+pub fn free_command(command: &str) -> Decision {
+    if command.contains("$(") || command.contains('`') || command.contains("${") {
+        return Decision::Block("substitution de commande ou de variable interdite".into());
+    }
+    let toks = match tokenize(command) {
+        Ok(t) => t,
+        Err(e) => return Decision::Block(e),
+    };
+    let mut stages: Vec<Stage> = Vec::new();
+    let mut seps: Vec<String> = Vec::new();
+    let mut cur = Stage { words: vec![], redirs: vec![] };
+    let mut pending: Option<String> = None;
+    for t in toks {
+        match t {
+            Tok::Word(w) => match pending.take() {
+                Some(op) => cur.redirs.push((op, Some(w))),
+                None => cur.words.push(w),
+            },
+            Tok::Op(op) if op.contains('>') => {
+                if pending.is_some() {
+                    return Decision::Block("redirection sans fichier".into());
+                }
+                if op.contains('&') {
+                    cur.redirs.push((op, None));
+                } else {
+                    pending = Some(op);
+                }
+            }
+            Tok::Op(op) => {
+                if pending.is_some() || cur.words.is_empty() {
+                    return Decision::Block("commande vide autour d'un opérateur".into());
+                }
+                stages.push(std::mem::replace(&mut cur, Stage { words: vec![], redirs: vec![] }));
+                seps.push(op);
+            }
+        }
+    }
+    if pending.is_some() {
+        return Decision::Block("redirection sans fichier".into());
+    }
+    if cur.words.is_empty() {
+        return Decision::Block("commande vide".into());
+    }
+    stages.push(cur);
+    if stages.len() == 1 && stages[0].redirs.is_empty() {
+        return crate::evaluate_argv(stages.remove(0).words);
+    }
+    if stages.len() > 6 {
+        return Decision::Block("enchaînement trop long (6 étapes au plus)".into());
+    }
+    let mut confirm_why: Option<String> = None;
+    let mut script: Vec<String> = Vec::new();
+    for (idx, st) in stages.iter().enumerate() {
+        match crate::evaluate_argv(st.words.clone()) {
+            Decision::Block(why) => return Decision::Block(why),
+            Decision::Confirm(r, why) => {
+                if r.program == "sudo" {
+                    return Decision::Block("sudo ne peut pas être combiné avec un enchaînement ou une redirection".into());
+                }
+                confirm_why.get_or_insert(why);
+            }
+            Decision::Allow(_) => {}
+        }
+        let mut part: Vec<String> = Vec::new();
+        for w in &st.words {
+            match shlex::try_quote(w) {
+                Ok(q) => part.push(q.into_owned()),
+                Err(_) => return Decision::Block("argument invalide".into()),
+            }
+        }
+        for (op, target) in &st.redirs {
+            match target {
+                None => part.push(op.clone()),
+                Some(t) if t == "/dev/null" => part.push(format!("{op} /dev/null")),
+                Some(t) => {
+                    if let Err(e) = writable_path(t) {
+                        return Decision::Block(e);
+                    }
+                    if std::path::Path::new(t).exists() {
+                        confirm_why.get_or_insert(format!("écriture dans un fichier existant ({t}): confirmation requise"));
+                    }
+                    let q = match shlex::try_quote(t) {
+                        Ok(q) => q.into_owned(),
+                        Err(_) => return Decision::Block("chemin invalide".into()),
+                    };
+                    part.push(format!("{op} {q}"));
+                }
+            }
+        }
+        script.push(part.join(" "));
+        if let Some(sep) = seps.get(idx) {
+            script.push(sep.clone());
+        }
+    }
+    let resolved = Resolved {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.join(" ")],
+        detached: false,
+    };
+    match confirm_why {
+        Some(why) => Decision::Confirm(resolved, why),
+        None => Decision::Allow(resolved),
+    }
 }

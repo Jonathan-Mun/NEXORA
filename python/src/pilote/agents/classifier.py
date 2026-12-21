@@ -75,7 +75,9 @@ Actions autorisées et paramètres exacts :
 - move_to_trash {"path": chemin absolu} : met un fichier à la corbeille
 
 Règles de run_command :
-- Exécutée SANS shell : un seul programme et ses arguments. Jamais de |, &&, ;, >, <, $(...), ni de ~ ou *.
+- Pas de shell : ~, $HOME et * ne sont pas développés (chemins absolus). Autorisés : les enchaînements | && || ; et les
+  redirections > >> 2> vers un fichier du dossier personnel (ex. « ps aux --sort=-%cpu | head -n 5 »). Interdits : $(...),
+  `...`, <, & seul, ${...}. Chaque étape est contrôlée ; sudo ne se combine pas avec un enchaînement.
 - Chemins relatifs au dossier courant (context.cwd) ou absolus. Plusieurs étapes = plusieurs tâches.
 - Exemples : "liste les fichiers" -> ls ; "affiche le contenu du dossier rust" -> ls rust ;
   "crée le fichier a.txt" -> touch a.txt ; "crée le dossier d" -> mkdir d ; "montre le fichier a.txt" -> cat a.txt.

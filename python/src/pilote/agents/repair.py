@@ -23,6 +23,19 @@ def clean(text: str, max_lines: int = 10, max_chars: int = 700) -> str:
     return out.replace(home, "~") if home else out
 
 
+def head_clean(text: str, max_lines: int = 60, max_chars: int = 2500) -> str:
+    """Pour l'enquêteur : garde le DÉBUT de la sortie (un tri met le résultat voulu en premier) et signale la coupure."""
+    lines = [l.rstrip() for l in (text or "").splitlines() if not NOISE.search(l)]
+    out, size = [], 0
+    for l in lines[:max_lines]:
+        if size + len(l) + 1 > max_chars:
+            break
+        out.append(l)
+        size += len(l) + 1
+    cut = len(out) < len(lines) or len(text or "") >= 3990      # 4000 = limite du moteur
+    return "\n".join(out) + ("\n… (sortie tronquée : seules les premières lignes sont montrées)" if cut else "")
+
+
 def shorten(text: str, max_lines: int = 30, width: int = 160) -> str:
     """Affichage : lignes trop longues coupées, au plus max_lines lignes."""
     lines = text.splitlines()
@@ -67,7 +80,8 @@ Réponds UNIQUEMENT par un objet JSON : {"diagnosis": "...", "steps": ["commande
   de la commande initiale). Maximum 3. Liste vide si tu ne peux pas corriger ou si c'est à l'utilisateur d'agir.
 - Utilise des chemins ABSOLUS (context.home et context.dossiers donnent les vrais dossiers : Téléchargements, pas Downloads) ;
   jamais ~, $HOME ni * (rien n'est développé sans shell). Motifs de find entre guillemets.
-- Chaque commande est exécutée SANS shell : un programme et ses arguments, jamais de |, &&, ;, >, <, $(...) ni ~.
+- Chaque commande est exécutée sans shell de confort : pas de ~, $HOME, * ; les enchaînements | && ; et les redirections > >>
+  vers le dossier personnel sont permis ; jamais $(...), `...`, < ni & seul.
 - Les opérations d'administration (apt, dpkg, systemctl...) commencent par sudo. Pas de sudo pour le reste.
 - Ne répète jamais la commande identique sans correction avant elle.
 - Aucune suppression de fichier personnel, aucun rm. Si une correction paraît risquée, steps = [] et explique."""

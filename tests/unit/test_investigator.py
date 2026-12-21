@@ -63,3 +63,20 @@ def test_session_enquete_passe_par_le_garde_et_conclut():
     assert eng.ran == ["ls /h"]
     assert lines[-1] == "pilote> Un film : film.mp4."
     assert any("· ls /h" in l for l in lines)
+
+
+def test_la_sortie_triee_garde_son_debut():
+    from pilote.agents.repair import head_clean
+    out = "\n".join(["-rw 9999999 gros_film.mkv"] + [f"-rw {i} petit{i}.txt" for i in range(300)])
+    res = head_clean(out)
+    assert res.splitlines()[0].endswith("gros_film.mkv")
+    assert "tronquée" in res and len(res) < 3000
+    assert "tronquée" not in head_clean("a\nb\n")
+
+
+def test_l_enquete_voit_le_plus_gros_fichier():
+    big = "\n".join(["-rw 9999999 gros_film.mkv"] + [f"-rw {i} petit{i}.txt" for i in range(300)])
+    p = Scripted(cmd("ls -lS /h"), final("Le plus gros : gros_film.mkv"))
+    investigate(Gateway([p]), "plus gros fichier ?", lambda c: {"status": "ok", "output": big}, {})
+    seen = json.loads(p.last.messages[-1]["content"])["sortie"]
+    assert "gros_film.mkv" in seen

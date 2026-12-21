@@ -180,6 +180,7 @@ fn validate(
 }
 
 // ---------- Commandes libres (action "run_command") ----------
+#[allow(dead_code)]
 const SHELL_META: &[char] = &[';', '&', '|', '>', '<', '`', '\n', '\r'];
 const SECRETS: &[&str] = &[
     ".ssh", ".env", "/etc/shadow", "id_rsa", "id_ed25519", ".gnupg", ".aws", ".kube", ".netrc",
@@ -318,17 +319,18 @@ fn evaluate_sudo(args: &[String]) -> Decision {
 }
 
 /// Commande libre : bloquée si absurde, sinon confirmation obligatoire.
+fn free_command_entry(command: &str) -> Decision {
+    access::free_command(command)
+}
+
 pub fn evaluate_free(command: &str) -> Decision {
     if command.trim().is_empty() || command.chars().count() > 500 {
         return Decision::Block("commande vide ou trop longue".into());
     }
-    if command.contains("$(") || command.contains('\0') || command.chars().any(|c| SHELL_META.contains(&c)) {
-        return Decision::Block("opérateurs shell interdits (aucun shell n'est utilisé)".into());
-    }
-    let argv = match shlex::split(command) {
-        Some(v) if !v.is_empty() => v,
-        _ => return Decision::Block("commande illisible".into()),
-    };
+    free_command_entry(command)
+}
+
+pub(crate) fn evaluate_argv(argv: Vec<String>) -> Decision {
     for t in &argv {
         let low = t.to_lowercase();
         if let Some(s) = SECRETS.iter().find(|s| low.contains(**s)) {
@@ -337,6 +339,9 @@ pub fn evaluate_free(command: &str) -> Decision {
     }
     let prog = base(&argv[0]).to_lowercase();
     let args = &argv[1..];
+    if let Some(why) = access::absolute_block(&prog, args) {
+        return Decision::Block(why);
+    }
     if prog == "sudo" {
         return evaluate_sudo(args);
     }
