@@ -56,9 +56,20 @@ def run_agent(
             out = stub_classify(req.text, bool(req.context.get("pending_confirmation")))
             payload = {**out, "target_modules": route_to_module(out), "dispatch": build_dispatch_plan(out)}
             return AgentResponse(req.request_id, req.task_id, agent_name, "success", payload, verified_by_system=True)
-        from pilote.agents.classifier import classify
+        from pilote.agents.classifier import classify, detect_missing_info
         out = classify(gateway, req.text, req.context)
         payload = {**out, "target_modules": route_to_module(out), "dispatch": build_dispatch_plan(out)}
+        missing = detect_missing_info(out, req.text)
+        if missing is not None:
+            return AgentResponse.ask_user(
+                request_id=req.request_id,
+                task_id=req.task_id,
+                agent=agent_name,
+                question=missing["question"],
+                missing_fields=missing["missing_fields"],
+                resume_context=missing["resume_context"],
+                claimed_by_agent=payload,
+            )
         ok = out.get("kind") != "unclear" or "error" not in out
         return AgentResponse(
             req.request_id,
@@ -109,7 +120,13 @@ def run_agent(
                 verified_by_system=True,
             )
         from pilote.agents.language import answer
-        reply = answer(gateway, req.text, req.context.get("history", []), req.context.get("recent", []))
+        reply = answer(
+            gateway,
+            req.text,
+            req.context.get("history", []),
+            recent=req.context.get("recent", []),
+            verified_results=req.context.get("verified_results"),
+        )
         return AgentResponse(req.request_id, req.task_id, agent_name, "success", {"text": reply}, verified_by_system=True)
 
     if agent_name == "vision":
