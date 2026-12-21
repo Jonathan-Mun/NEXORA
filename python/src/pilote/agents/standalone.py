@@ -8,6 +8,7 @@ Exemples :
 """
 import argparse
 import json
+import re
 import sys
 
 from pilote.agents.registry import discover_manifests, list_agents, run_agent
@@ -49,7 +50,10 @@ def main() -> int:
 
     if args.interactive:
         mode = "OFFLINE" if (args.offline or gw is None) else "MODÈLE"
-        print(f"NEXORA — Chat indépendant [{args.agent} | {mode}]. Tapez 'quit' pour sortir.")
+        history: list[dict[str, str]] = []
+        pending_resume: dict | None = None
+        hint = "Tapez 'reset' pour effacer la mémoire, 'quit' pour sortir." if args.agent == "language" else "Tapez 'quit' pour sortir."
+        print(f"NEXORA — Chat indépendant [{args.agent} | {mode}]. {hint}")
         while True:
             try:
                 text = input(f"{args.agent}> ").strip()
@@ -60,8 +64,32 @@ def main() -> int:
                 continue
             if text in ("quit", "exit"):
                 break
-            resp = run_agent(args.agent, text, context=ctx, gateway=gw, offline=args.offline)
+            if text == "reset":
+                history.clear()
+                pending_resume = None
+                print("Mémoire de conversation effacée.")
+                continue
+            call_ctx = {**ctx, "history": list(history)} if args.agent == "language" else dict(ctx)
+            query = text
+            if pending_resume is not None:
+                call_ctx["resume_from"] = pending_resume
+                call_ctx["user_clarification"] = text
+                orig = str((pending_resume.get("resume_context") or {}).get("original_text", "")).strip()
+                if orig and args.agent == "classifier":
+                    patched = re.sub(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]*\.{2,}", text, orig)
+                    query = patched if patched != orig else f"{orig} (précision utilisateur : {text})"
+                pending_resume = None
+            resp = run_agent(args.agent, query, context=call_ctx, gateway=gw, offline=args.offline)
+            if args.agent == "language" and resp.status == "success":
+                reply = str(resp.claimed_by_agent.get("text", ""))
+                history.append({"role": "user", "content": text})
+                history.append({"role": "assistant", "content": reply})
+                if len(history) > 30:
+                    history = history[-30:]
             print(json.dumps(resp.to_protocol_dict(), ensure_ascii=False, indent=2))
+            if resp.status == "needs_info" and resp.needs_info:
+                pending_resume = resp.needs_info
+                print(f"[INFO REQUISE] {resp.needs_info.get('question', '')}")
         return 0
 
     if not args.text:
