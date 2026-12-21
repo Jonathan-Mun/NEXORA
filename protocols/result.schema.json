@@ -8,10 +8,20 @@
     "request_id": { "type": "string", "minLength": 1 },
     "task_id": { "type": "string", "minLength": 1 },
     "agent": { "type": "string", "minLength": 1 },
-    "status": { "enum": ["success", "failed", "blocked", "cancelled"] },
+    "status": { "enum": ["success", "failed", "blocked", "cancelled", "needs_info"] },
     "claimed_by_agent": { "type": "object" },
     "verified_by_system": { "type": "boolean" },
     "objective_reached": { "type": "boolean" },
-    "error": { "type": ["string", "null"] }
+    "error": { "type": ["string", "null"] },
+    "needs_info": {
+      "type": ["object", "null"],
+      "required": ["question", "missing_fields"],
+      "additionalProperties": false,
+      "properties": {
+        "question": { "type": "string", "minLength": 1 },
+        "missing_fields": { "type": "array", "items": { "type": "string" } },
+        "resume_context": { "type": "object" }
+      }
+    }
   }
 }
