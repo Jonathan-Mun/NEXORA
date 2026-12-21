@@ -50,19 +50,23 @@ def run_agent(
     )
 
     if agent_name == "classifier":
+        from pilote.agents.classifier import build_dispatch_plan, route_to_module
         if offline or gateway is None:
             from pilote.stubs.classifier import classify as stub_classify
             out = stub_classify(req.text, bool(req.context.get("pending_confirmation")))
-            return AgentResponse(req.request_id, req.task_id, agent_name, "success", out, verified_by_system=True)
+            payload = {**out, "target_modules": route_to_module(out), "dispatch": build_dispatch_plan(out)}
+            return AgentResponse(req.request_id, req.task_id, agent_name, "success", payload, verified_by_system=True)
         from pilote.agents.classifier import classify
         out = classify(gateway, req.text, req.context)
+        payload = {**out, "target_modules": route_to_module(out), "dispatch": build_dispatch_plan(out)}
+        ok = out.get("kind") != "unclear" or "error" not in out
         return AgentResponse(
             req.request_id,
             req.task_id,
             agent_name,
-            "failed" if out.get("kind") == "unclear" else "success",
-            out,
-            verified_by_system=out.get("kind") != "unclear",
+            "success" if ok else "failed",
+            payload,
+            verified_by_system=ok,
             error=out.get("error"),
         )
 
