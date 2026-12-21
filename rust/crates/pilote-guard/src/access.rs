@@ -432,3 +432,43 @@ pub fn free_command(command: &str) -> Decision {
         None => Decision::Allow(resolved),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Programmes graphiques ou de longue durée : lancés en arrière-plan (indépendants du terminal),
+// sans délai. Les autres commandes gardent leur délai de 5 s.
+// ---------------------------------------------------------------------------------------------
+const GUI: &[&str] = &[
+    "vlc", "mpv", "totem", "celluloid", "smplayer", "firefox", "brave", "brave-browser", "chromium", "chromium-browser",
+    "google-chrome", "chrome", "vivaldi", "epiphany", "code", "codium", "gedit", "gnome-text-editor", "kate", "nautilus",
+    "nemo", "dolphin", "thunar", "gnome-calculator", "gnome-terminal", "libreoffice", "soffice", "telegram-desktop",
+    "spotify", "discord", "zoom", "steam", "gimp", "inkscape", "blender", "obs", "eog", "evince", "okular", "thunderbird",
+    "audacity", "kdenlive", "rhythmbox", "gnome-system-monitor", "gnome-disks", "cheese", "transmission-gtk",
+];
+
+pub fn is_gui(prog: &str) -> bool {
+    GUI.contains(&prog)
+}
+
+/// launch_program {command} : lance n'importe quel programme en arrière-plan (indépendant du terminal).
+/// La commande passe par le même Garde que run_command ; pas d'enchaînement ni de sudo en arrière-plan.
+pub fn launch_program(params: &Value) -> Decision {
+    let only = params.as_object().is_some_and(|o| o.len() == 1);
+    let Some(cmd) = params.get("command").and_then(Value::as_str).filter(|_| only) else {
+        return Decision::Block("launch_program: seul le paramètre texte 'command' est accepté".into());
+    };
+    match crate::evaluate_free(cmd) {
+        Decision::Block(w) => Decision::Block(w),
+        Decision::Allow(mut r) | Decision::Confirm(mut r, _) if r.program == "/bin/sh" || r.program == "sudo" => {
+            r.detached = false;
+            Decision::Block("launch_program: ni enchaînement, ni redirection, ni sudo en arrière-plan".into())
+        }
+        Decision::Allow(mut r) => {
+            r.detached = true;
+            Decision::Allow(r)
+        }
+        Decision::Confirm(mut r, why) => {
+            r.detached = true;
+            Decision::Confirm(r, why)
+        }
+    }
+}

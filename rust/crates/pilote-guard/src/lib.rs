@@ -366,7 +366,7 @@ pub(crate) fn evaluate_argv(argv: Vec<String>) -> Decision {
     {
         return Decision::Allow(Resolved { program: argv[0].clone(), args: args.to_vec(), detached: false });
     }
-    let resolved = Resolved { program: argv[0].clone(), args: args.to_vec(), detached: false };
+    let resolved = Resolved { program: argv[0].clone(), args: args.to_vec(), detached: access::is_gui(&prog) };
     match access::needs_confirmation(&prog, args) {
         Some(why) => Decision::Confirm(resolved, why.into()),
         None => Decision::Allow(resolved),
@@ -379,6 +379,9 @@ pub fn evaluate(cat: &Catalog, action: &str, params: &Value) -> Decision {
     }
     if action == "write_file" {
         return access::write_file(params);
+    }
+    if action == "launch_program" {
+        return access::launch_program(params);
     }
     if action == "open_url" {
         return access::open_url(params);
