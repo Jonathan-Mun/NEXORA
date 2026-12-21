@@ -6,8 +6,12 @@ case "${1:-}" in
   test-rust)   (cd rust && cargo test) ;;
   test-py)     python -m pytest -q ;;
   schemas)     python tools/validate_examples.py ;;
+  agents)      python -m pilote.agents.standalone --list ;;
+  test-agent)  python -m pytest "agents/${2:?usage: tools/dev.sh test-agent <nom>}/test_agent.py" -q ;;
+  chat-agent)  python -m pilote.agents.standalone --agent "${2:?usage: tools/dev.sh chat-agent <nom>}" --interactive "${@:3}" ;;
+  new-agent)   python tools/new_agent.py "${2:?usage: tools/dev.sh new-agent <nom>}" "${@:3}" ;;
   engine)      ./rust/target/debug/pilote-engine config/commands.toml ;;
   engine-exec) ./rust/target/debug/pilote-engine config/commands.toml --execute ;;
   chat)        python -m pilote.main ;;
-  *) echo "usage: tools/dev.sh {check|test-rust|test-py|schemas|engine|engine-exec|chat}" ;;
+  *) echo "usage: tools/dev.sh {check|test-rust|test-py|schemas|agents|test-agent <nom>|chat-agent <nom>|new-agent <nom>|engine|engine-exec|chat}" ;;
 esac

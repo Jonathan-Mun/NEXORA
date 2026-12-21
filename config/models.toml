@@ -1,15 +1,19 @@
-# Un « fournisseur » = un modèle chez un hébergeur. Les rôles choisissent leur liste, dans l'ordre de repli.
+# Un fournisseur = un modèle chez un hébergeur.
+# Les clés API restent dans .env (jamais dans Git).
 [gateway]
 timeout_seconds = 30
+max_concurrent_calls = 6
 order = ["groq"]
 
-# Rôles : le classificateur reste rapide ; la réparation et la conversation utilisent le modèle plus puissant,
-# avec repli sur le petit modèle si le quota du grand est atteint.
 [roles]
+planner = ["groq_strong", "groq"]
 classifier = ["groq_strong", "groq"]
+execution = ["groq_strong", "groq"]
 investigator = ["groq_strong", "groq"]
 repair = ["groq_strong", "groq"]
 language = ["groq_strong", "groq"]
+vision = ["gemini", "groq_strong"]
+browser = ["groq_strong", "groq"]
 
 [providers.fake]
 kind = "fake"
@@ -31,23 +35,9 @@ model = "openai/gpt-oss-120b"
 extra = { reasoning_effort = "low" }
 enabled = true
 
-[providers.groq_qwen]
-kind = "openai_compatible"
-base_url = "https://api.groq.com/openai/v1"
-api_key_env = "GROQ_API_KEY"
-model = "qwen/qwen3.8-27b"
-enabled = false
-
 [providers.gemini]
 kind = "openai_compatible"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
 api_key_env = "GEMINI_API_KEY"
-model = ""
-enabled = false
-
-[providers.openrouter]
-kind = "openai_compatible"
-base_url = "https://openrouter.ai/api/v1"
-api_key_env = "OPENROUTER_API_KEY"
 model = ""
 enabled = false
