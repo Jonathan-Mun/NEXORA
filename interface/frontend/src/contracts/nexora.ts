@@ -17,18 +17,25 @@ export interface TaskEnvelope {
   payload: Record<string, unknown>;
   dependencies: string[];
   priority: 'low' | 'normal' | 'high' | 'critical';
-  status: 'pending' | 'running' | 'awaiting_confirmation' | 'completed' | 'failed' | 'cancelled';
+  status: 'pending' | 'running' | 'awaiting_confirmation' | 'awaiting_info' | 'completed' | 'failed' | 'cancelled';
+}
+
+export interface NeedsInfoRequest {
+  question: string;
+  missing_fields: string[];
+  resume_context?: Record<string, unknown>;
 }
 
 export interface ResultEnvelope {
   request_id: string;
   task_id: string;
   agent: string;
-  status: 'success' | 'failed' | 'blocked' | 'cancelled';
+  status: 'success' | 'failed' | 'blocked' | 'cancelled' | 'needs_info';
   claimed_by_agent: Record<string, unknown>;
   verified_by_system: boolean;
   objective_reached: boolean;
   error: string | null;
+  needs_info?: NeedsInfoRequest | null;
 }
 
 export interface ModelCallRecord {
