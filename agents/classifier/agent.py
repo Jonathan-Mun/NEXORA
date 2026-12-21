@@ -1,9 +1,9 @@
-"""Point d'entrée indépendant du module agent « classifier » (v2 modulaire)."""
+"""Point d'entrée indépendant du module agent « classifier » (v2.2 modulaire)."""
 from __future__ import annotations
 
 from typing import Any
 
-from pilote.agents.classifier import classify, route_to_module
+from pilote.agents.classifier import build_dispatch_plan, classify, route_to_module
 from pilote.agents.contracts import AgentRequest, AgentResponse
 
 
@@ -20,7 +20,11 @@ class ClassifierModule:
                 task_id=req.task_id,
                 agent=self.name,
                 status="success",
-                claimed_by_agent={**out, "target_modules": route_to_module(out)},
+                claimed_by_agent={
+                    **out,
+                    "target_modules": route_to_module(out),
+                    "dispatch": build_dispatch_plan(out),
+                },
                 verified_by_system=True,
             )
 
@@ -31,7 +35,11 @@ class ClassifierModule:
             task_id=req.task_id,
             agent=self.name,
             status="success" if ok else "failed",
-            claimed_by_agent={**out, "target_modules": route_to_module(out)},
+            claimed_by_agent={
+                **out,
+                "target_modules": route_to_module(out),
+                "dispatch": build_dispatch_plan(out),
+            },
             verified_by_system=ok,
             error=out.get("error"),
         )
