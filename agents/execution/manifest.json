@@ -1,0 +1,16 @@
+{
+  "id": "execution",
+  "name": "Agent d'exécution",
+  "owner": "Jonathan",
+  "status": "implemented",
+  "language": "python",
+  "model_role": "execution",
+  "entrypoint": "agents/execution/agent.py",
+  "test": "agents/execution/test_agent.py",
+  "shared_contracts": [
+    "task.schema.json",
+    "result.schema.json",
+    "plan.schema.json"
+  ],
+  "independent_cli": "python -m pilote.agents.standalone --agent execution --interactive"
+}

@@ -1,0 +1,15 @@
+{
+  "id": "repair",
+  "name": "Agent de Réparation",
+  "owner": "Partenaire",
+  "status": "implemented",
+  "language": "python",
+  "model_role": "repair",
+  "entrypoint": "agents/repair/agent.py",
+  "test": "agents/repair/test_agent.py",
+  "shared_contracts": [
+    "result.schema.json",
+    "model_call.schema.json"
+  ],
+  "independent_cli": "python -m pilote.agents.standalone --agent repair --interactive"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "investigator",
+  "name": "Agent Enquêteur",
+  "owner": "Partenaire",
+  "status": "implemented",
+  "language": "python",
+  "model_role": "investigator",
+  "entrypoint": "agents/investigator/agent.py",
+  "test": "agents/investigator/test_agent.py",
+  "shared_contracts": [
+    "task.schema.json",
+    "result.schema.json",
+    "model_call.schema.json"
+  ],
+  "independent_cli": "python -m pilote.agents.standalone --agent investigator --interactive"
+}

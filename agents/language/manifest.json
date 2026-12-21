@@ -1,0 +1,15 @@
+{
+  "id": "language",
+  "name": "Agent de Langage",
+  "owner": "Partenaire",
+  "status": "implemented",
+  "language": "python",
+  "model_role": "language",
+  "entrypoint": "agents/language/agent.py",
+  "test": "agents/language/test_agent.py",
+  "shared_contracts": [
+    "messages.schema.json",
+    "model_call.schema.json"
+  ],
+  "independent_cli": "python -m pilote.agents.standalone --agent language --interactive"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "vision",
+  "name": "Vision Agent (interface C++ / Python)",
+  "owner": "Partenaire",
+  "status": "planned",
+  "language": "cpp+python",
+  "model_role": "vision",
+  "entrypoint": "agents/vision/agent.py",
+  "test": "agents/vision/test_agent.py",
+  "shared_contracts": [
+    "vision_roi.schema.json",
+    "result.schema.json",
+    "task.schema.json"
+  ],
+  "independent_cli": "python -m pilote.agents.standalone --agent vision --interactive"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "browser",
+  "name": "Browser Agent (nouveau module)",
+  "owner": "Libre",
+  "status": "planned",
+  "language": "python",
+  "model_role": "browser",
+  "entrypoint": "agents/browser/agent.py",
+  "test": "agents/browser/test_agent.py",
+  "shared_contracts": [
+    "task.schema.json",
+    "result.schema.json",
+    "model_call.schema.json"
+  ],
+  "independent_cli": "python -m pilote.agents.standalone --agent browser --interactive"
+}
