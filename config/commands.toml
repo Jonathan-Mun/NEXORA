@@ -30,8 +30,8 @@ max_len = 200
 
 [commands.set_volume]
 level = "autorise"
-program = "pactl"
-args = ["set-sink-volume", "@DEFAULT_SINK@", "{percent}%"]
+program = "wpctl"
+args = ["set-volume", "@DEFAULT_AUDIO_SINK@", "{percent}%"]
 [commands.set_volume.params.percent]
 type = "integer"
 min = 0
