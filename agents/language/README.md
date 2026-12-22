@@ -1,14 +1,14 @@
-# Module Agent : Agent de Langage
+# Module Agent : Agent de Langage (v2.1)
 
 - **Identifiant** : `language`
 - **Responsable** : Partenaire
 - **Statut** : `implemented`
 - **Rôle modèle** : `language`
-- **Contrats partagés** : `messages.schema.json`, `model_call.schema.json`
+- **Contrats partagés** : `messages.schema.json`, `result.schema.json`, `model_call.schema.json`
 
 ## Rôle
 
-Produit des réponses conversationnelles courtes en français naturel (compatibles TTS) sans jamais prétendre avoir exécuté une action.
+Produit des réponses conversationnelles courtes en français naturel (prêtes TTS, mémoire multi-tours, résultats vérifiés, anti-hallucination action + heure).
 
 ## Règle d'isolation
 

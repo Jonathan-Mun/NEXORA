@@ -50,7 +50,7 @@ _CLAIM = re.compile(
     rf"je\s+viens\s+(?:de\s+|d['’])(?:{_VERBS}|\w+er)|"
     rf"j['’]ai\s+(?:{_VERBS})\b|"
     rf"j['’](?:ouvre|lance|cr[eé]e|ex[eé]cute|supprime)\b|"
-    rf"je\s+(?:lance|cr[eé]e|supprime|mets|d[eé]place|r[eé]gle|baisse|monte)\b)",
+    rf"je\s+(?:vais\s+(?:ouvrir|lancer|cr[eé]er|supprimer|ex[eé]cuter|mettre|d[eé]placer|envoyer|modifier|r[eé]parer|installer|cliquer|baisser|monter|r[eé]gler|vider)|lance|cr[eé]e|supprime|mets|d[eé]place|r[eé]gle|baisse|monte)\b)",
     re.I,
 )
 _NEGATED_CLAIM = re.compile(

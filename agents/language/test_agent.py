@@ -69,6 +69,7 @@ def test_fausse_affirmation_d_action_bloquee_meme_apres_intro():
         "Parfait, c'est supprimé.",
         "Je viens de lancer Brave.",
         "D'accord, j'ai baissé le volume.",
+        "Je vais ouvrir le dossier « Images » de votre compte ; confirmez-vous ?",
     ):
         assert has_fake_action_claim(fake), f"Devrait bloquer : {fake}"
         out = answer(Gateway([_Scripted(fake)]), "action", [])
