@@ -50,7 +50,11 @@ _CLAIM = re.compile(
     rf"je\s+viens\s+(?:de\s+|d['’])(?:{_VERBS}|\w+er)|"
     rf"j['’]ai\s+(?:{_VERBS})\b|"
     rf"j['’](?:ouvre|lance|cr[eé]e|ex[eé]cute|supprime)\b|"
-    rf"je\s+(?:vais\s+(?:ouvrir|lancer|cr[eé]er|supprimer|ex[eé]cuter|mettre|d[eé]placer|envoyer|modifier|r[eé]parer|installer|cliquer|baisser|monter|r[eé]gler|vider)|lance|cr[eé]e|supprime|mets|d[eé]place|r[eé]gle|baisse|monte)\b)",
+    rf"je\s+(?:vais\s+(?:ouvrir|lancer|cr[eé]er|supprimer|ex[eé]cuter|mettre|d[eé]placer|envoyer|modifier|r[eé]parer|installer|cliquer|baisser|monter|r[eé]gler|vider)|lance|cr[eé]e|supprime|mets|d[eé]place|r[eé]gle|baisse|monte)\b|"
+    rf"la\s+corbeille\s+a\s+[eé]t[eé]\s+vid[eé]e\b|"
+    rf"(?:le\s+)?fichier\b[^\n]{{0,80}}\b(?:cr[eé][eé]?|supprim[eé]|d[eé]plac[eé]|modifi[eé])\b|"
+    rf"commande\s+ex[eé]cut[eé]e\b|"
+    rf"branche\s+cr[eé][eé]e\b)",
     re.I,
 )
 _NEGATED_CLAIM = re.compile(

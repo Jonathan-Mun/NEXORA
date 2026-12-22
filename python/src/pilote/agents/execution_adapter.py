@@ -87,9 +87,12 @@ def parse_execution_input(text: str, context: dict[str, Any] | None = None) -> t
     if raw.startswith("{"):
         try:
             obj = json.loads(raw)
-            if isinstance(obj, dict) and obj.get("action") in ACTIONS:
-                params = obj.get("params") if isinstance(obj.get("params"), dict) else {}
-                return str(obj["action"]), dict(params)
+            if isinstance(obj, dict) and "action" in obj:
+                act = obj.get("action")
+                if act in ACTIONS:
+                    params = obj.get("params") if isinstance(obj.get("params"), dict) else {}
+                    return str(act), dict(params)
+                return None, {"rejected_action": str(act)}
         except json.JSONDecodeError:
             pass
 
@@ -160,6 +163,20 @@ def plan_execution(action: str | None, params: dict[str, Any], context: dict[str
     home = ctx.get("home") if isinstance(ctx.get("home"), str) else None
 
     if not action or action not in ACTIONS:
+        rejected = params.get("rejected_action")
+        if rejected is not None:
+            return {
+                "action": rejected,
+                "params": {},
+                "command": "",
+                "launch": False,
+                "guard_precheck": "block",
+                "requires_confirmation": False,
+                "blocked": True,
+                "dry_run": True,
+                "executed": False,
+                "reason": f"Action « {rejected} » non prise en charge par l'agent execution (ex: open_url/browser_task relèvent de browser).",
+            }
         return {
             "needs_info": {
                 "question": "Quelle action système souhaitez-vous exécuter (ex: date, volume, dossier, fichier, commande) ?",
@@ -271,7 +288,8 @@ def plan_execution(action: str | None, params: dict[str, Any], context: dict[str
         missing = []
         if not path:
             missing.append("path")
-        if not isinstance(content, str) or not content:
+        allow_empty = bool(p.get("allow_empty"))
+        if not isinstance(content, str) or (not content and not allow_empty):
             missing.append("content")
         if missing:
             return {

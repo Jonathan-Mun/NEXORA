@@ -70,6 +70,9 @@ def test_fausse_affirmation_d_action_bloquee_meme_apres_intro():
         "Je viens de lancer Brave.",
         "D'accord, j'ai baissé le volume.",
         "Je vais ouvrir le dossier « Images » de votre compte ; confirmez-vous ?",
+        "La corbeille a été vidée.",
+        "Fichier « naruto.txt » créé dans le dossier Téléchargements.",
+        "Commande exécutée : git checkout -b feat/test.",
     ):
         assert has_fake_action_claim(fake), f"Devrait bloquer : {fake}"
         out = answer(Gateway([_Scripted(fake)]), "action", [])
