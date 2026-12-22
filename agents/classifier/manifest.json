@@ -2,7 +2,7 @@
   "id": "classifier",
   "name": "Classificateur (pièce maîtresse)",
   "owner": "Jonathan",
-  "status": "partial",
+  "status": "implemented",
   "language": "python",
   "model_role": "classifier",
   "entrypoint": "agents/classifier/agent.py",

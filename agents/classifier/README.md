@@ -2,7 +2,7 @@
 
 - **Identifiant** : `classifier`
 - **Responsable** : Jonathan
-- **Statut** : `partial`
+- **Statut** : `implemented`
 - **Rôle modèle** : `classifier`
 - **Contrats partagés** : `plan.schema.json`, `task.schema.json`, `model_call.schema.json`
 
