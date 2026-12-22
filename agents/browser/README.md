@@ -1,14 +1,14 @@
-# Module Agent : Browser Agent (nouveau module)
+# Module Agent : Browser Agent (v2)
 
 - **Identifiant** : `browser`
-- **Responsable** : Libre
-- **Statut** : `planned`
+- **Responsable** : Jonathan
+- **Statut** : `implemented`
 - **Rôle modèle** : `browser`
 - **Contrats partagés** : `task.schema.json`, `result.schema.json`, `model_call.schema.json`
 
 ## Rôle
 
-Module dédié à l'automatisation web contrôlée (navigation, lecture structurée, actions vérifiées). Isolé dès le départ pour être implémenté à part.
+Automatisation navigateur sécurisée (URL http/https stricte, plans Playwright étape par étape, confirmation humaine forcée sur compte/e-mail/paiement, jamais de mot de passe, needs_info).
 
 ## Règle d'isolation
 
@@ -25,5 +25,5 @@ python -m pytest agents/browser/test_agent.py -q
 tools/dev.sh chat-agent browser
 
 # Test ponctuel en ligne de commande
-python -m pilote.agents.standalone --agent browser --text "Ouvre youtube.com et prépare une recherche" --offline
+python -m pilote.agents.standalone --agent browser --text "ouvre youtube.com sur brave" --offline
 ```

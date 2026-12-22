@@ -1,4 +1,5 @@
-"""Tests indépendants du module agents/browser/ (exécutables seuls)."""
+"""Tests indépendants du module agents/browser/ (v2 : URL stricte, plans, confirmation, needs_info)."""
+import json
 import sys
 from pathlib import Path
 
@@ -19,7 +20,49 @@ def test_module_metadata():
     assert mod.model_role == "browser"
 
 
-def test_module_contract_importable():
-    req = AgentRequest(request_id="REQ-TEST", task_id="TASK-TEST", text="Ouvre youtube.com et prépare une recherche")
-    assert req.request_id == "REQ-TEST"
-    assert req.text
+def test_open_url_valid_and_safe_argv():
+    mod = BrowserModule()
+    res = mod.run(AgentRequest("B1", "T1", "ouvre youtube.com sur brave"))
+    assert res.status == "success"
+    assert res.claimed_by_agent["action"] == "open_url"
+    assert res.claimed_by_agent["argv"] == ["brave-browser", "https://youtube.com"]
+    assert res.claimed_by_agent["password_handling"] == "user_only"
+
+
+def test_open_url_blocks_javascript_and_missing_url_asks_info():
+    mod = BrowserModule()
+    bad = mod.run(AgentRequest("B2", "T2", json.dumps({"action": "open_url", "params": {"url": "javascript:alert(1)"}})))
+    assert bad.status == "blocked"
+
+    miss = mod.run(AgentRequest("B3", "T3", "ouvre le navigateur"))
+    assert miss.status == "needs_info"
+    assert "url" in miss.needs_info["missing_fields"]
+
+
+def test_browser_task_email_needs_info_then_plans_with_confirmation():
+    mod = BrowserModule()
+    inc = mod.run(AgentRequest("B4", "T4", "envoi un mail à ma maman, son mail ce monique@gmail...."))
+    assert inc.status == "needs_info"
+    assert "recipient_email" in inc.needs_info["missing_fields"]
+
+    no_addr = mod.run(AgentRequest("B5", "T5", "envoie un e-mail à mon professeur"))
+    assert no_addr.status == "needs_info"
+
+    ok = mod.run(AgentRequest("B6", "T6", "envoie un mail à monique@gmail.com"))
+    assert ok.status == "success"
+    assert ok.claimed_by_agent["requires_confirmation"] is True
+    assert ok.claimed_by_agent["steps"][-1]["op"] == "await_confirmation"
+
+
+def test_browser_task_google_account_forces_confirmation():
+    mod = BrowserModule()
+    res = mod.run(AgentRequest("B7", "T7", json.dumps({"action": "browser_task", "params": {"goal": "Déconnecter le compte Google", "site": "https://www.chess.com"}})))
+    assert res.status == "success"
+    assert res.claimed_by_agent["requires_confirmation"] is True
+    assert res.claimed_by_agent["password_handling"] == "user_only"
+
+
+def test_browser_task_blocks_unsafe_browser():
+    mod = BrowserModule()
+    res = mod.run(AgentRequest("B8", "T8", json.dumps({"action": "open_url", "params": {"url": "https://example.com", "browser": "rm -rf"}})))
+    assert res.status == "blocked"

@@ -1,8 +1,8 @@
 {
   "id": "browser",
-  "name": "Browser Agent (nouveau module)",
-  "owner": "Libre",
-  "status": "planned",
+  "name": "Browser Agent (v2)",
+  "owner": "Jonathan",
+  "status": "implemented",
   "language": "python",
   "model_role": "browser",
   "entrypoint": "agents/browser/agent.py",
