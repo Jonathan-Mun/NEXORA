@@ -105,7 +105,7 @@ def run_agent(
                 plan,
                 verified_by_system=True,
                 objective_reached=False,
-                error="Commande bloquée par le pré-Garde local (déléguée à pilote-guard en production).",
+                error=plan.get("reason") or "Commande bloquée par le pré-Garde local (déléguée à pilote-guard en production).",
             )
         if engine is not None and not plan["requires_confirmation"] and plan["action"] != "write_file":
             res = engine(plan["command"], launch=plan["launch"])
@@ -209,9 +209,46 @@ def run_agent(
         if not offline and gateway is not None:
             from pilote.agents.investigator import investigate
             def dry_run(command: str, launch: bool = False) -> dict[str, str]:
-                return {"status": "ok", "output": f"[simulation] {'launch' if launch else 'run'}: {command}"}
+                return {
+                    "status": "ok",
+                    "output": (
+                        f"[SIMULATION - aucune donnée réelle collectée] {'launch' if launch else 'run'}: {command}. "
+                        "Ne pas inventer de fichiers, tailles, processus ni résultats."
+                    ),
+                }
             try:
                 final = investigate(gateway, req.text, engine or dry_run, req.context)
+                final_str = str(final or "")
+                low = final_str.lower()
+                if "tous les fournisseurs ont échoué" in low or "quota atteint" in low:
+                    return AgentResponse(
+                        req.request_id,
+                        req.task_id,
+                        agent_name,
+                        "success",
+                        {**plan, "source": "local_fallback", "model_error": final_str[:220]},
+                        verified_by_system=True,
+                        objective_reached=False,
+                    )
+                if engine is None:
+                    return AgentResponse(
+                        req.request_id,
+                        req.task_id,
+                        agent_name,
+                        "success",
+                        {
+                            **plan,
+                            "simulated": True,
+                            "final": (
+                                "Mode simulation : aucune commande n'a été exécutée sur le PC, "
+                                "aucun diagnostic ni résultat réel ne peut donc être confirmé."
+                            ),
+                            "model_draft": final_str[:600],
+                            "source": "model_simulated",
+                        },
+                        verified_by_system=True,
+                        objective_reached=False,
+                    )
                 return AgentResponse(
                     req.request_id,
                     req.task_id,
@@ -219,7 +256,7 @@ def run_agent(
                     "success",
                     {**plan, "final": final, "source": "model"},
                     verified_by_system=True,
-                    objective_reached=engine is not None,
+                    objective_reached=True,
                 )
             except Exception as exc:
                 return AgentResponse(
