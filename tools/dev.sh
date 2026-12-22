@@ -11,9 +11,11 @@ case "${1:-}" in
   chat-agent)     python -m pilote.agents.standalone --agent "${2:?usage: tools/dev.sh chat-agent <nom>}" --interactive "${@:3}" ;;
   ecosystem)      python -m pilote.agents.orchestrator_cli "${@:2}" ;;
   test-ecosystem) python -m pytest tests/unit/test_orchestrator.py -q ;;
+  real)           python -m pilote.agents.real_runner "${@:2}" ;;
+  test-real)      python -m pytest tests/unit/test_real_runner.py -q ;;
   new-agent)      python tools/new_agent.py "${2:?usage: tools/dev.sh new-agent <nom>}" "${@:3}" ;;
   engine)         ./rust/target/debug/pilote-engine config/commands.toml ;;
   engine-exec)    ./rust/target/debug/pilote-engine config/commands.toml --execute ;;
   chat)           python -m pilote.main ;;
-  *) echo "usage: tools/dev.sh {check|test-rust|test-py|schemas|agents|test-agent <nom>|chat-agent <nom>|ecosystem|test-ecosystem|new-agent <nom>|engine|engine-exec|chat}" ;;
+  *) echo "usage: tools/dev.sh {check|test-rust|test-py|schemas|agents|test-agent <nom>|chat-agent <nom>|ecosystem|test-ecosystem|real|test-real|new-agent <nom>|engine|engine-exec|chat}" ;;
 esac
