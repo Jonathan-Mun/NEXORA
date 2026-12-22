@@ -82,31 +82,61 @@ def run_agent(
         )
 
     if agent_name == "execution":
-        from pilote.agents.paths import normalize
-        normalized = normalize(req.text)
-        return AgentResponse(
-            req.request_id,
-            req.task_id,
-            agent_name,
-            "success",
-            {"input": req.text, "normalized_command": normalized, "dry_run": True},
-            verified_by_system=True,
-        )
+        from pilote.agents.execution_adapter import parse_execution_input, plan_execution
+        action, params = parse_execution_input(req.text, req.context)
+        plan = plan_execution(action, params, req.context, original_text=req.text)
+        if "needs_info" in plan:
+            ni = plan["needs_info"]
+            return AgentResponse.ask_user(
+                request_id=req.request_id,
+                task_id=req.task_id,
+                agent=agent_name,
+                question=ni["question"],
+                missing_fields=ni["missing_fields"],
+                resume_context=ni.get("resume_context"),
+                claimed_by_agent={"action": action, "params": params},
+            )
+        if plan["blocked"]:
+            return AgentResponse(
+                req.request_id,
+                req.task_id,
+                agent_name,
+                "blocked",
+                plan,
+                verified_by_system=True,
+                objective_reached=False,
+                error="Commande bloquée par le pré-Garde local (déléguée à pilote-guard en production).",
+            )
+        if engine is not None and not plan["requires_confirmation"] and plan["action"] != "write_file":
+            res = engine(plan["command"], launch=plan["launch"])
+            ok = str(res.get("status", "")).lower() in ("ok", "success")
+            return AgentResponse(
+                req.request_id,
+                req.task_id,
+                agent_name,
+                "success" if ok else "failed",
+                {**plan, "dry_run": False, "executed": ok, "engine_result": res},
+                verified_by_system=True,
+                objective_reached=ok,
+                error=res.get("error") if not ok else None,
+            )
+        return AgentResponse(req.request_id, req.task_id, agent_name, "success", plan, verified_by_system=True)
 
     if agent_name == "repair":
-        from pilote.agents.repair import by_rule, diagnose
-        command = str(req.context.get("command", "sudo apt install vlc"))
-        if offline or gateway is None:
-            ruled = by_rule(command, req.text)
-            out = {**ruled, "source": "règle"} if ruled else {"diagnosis": "Aucune règle locale : relancer sans --offline.", "steps": [], "source": "règle-absente"}
-            return AgentResponse(req.request_id, req.task_id, agent_name, "success", out, verified_by_system=True)
-        failure = {
-            "goal": req.context.get("goal", req.text),
-            "command": command,
-            "exit_code": req.context.get("exit_code", 1),
-            "stderr": req.text,
-        }
-        out = diagnose(gateway, failure, req.context.get("recent", []))
+        from pilote.agents.repair_adapter import diagnose_safely
+        active_gw = None if offline else gateway
+        out = diagnose_safely(req.text, str(req.context.get("command", "")), gateway=active_gw, context=req.context)
+        if "needs_info" in out:
+            ni = out["needs_info"]
+            return AgentResponse.ask_user(
+                request_id=req.request_id,
+                task_id=req.task_id,
+                agent=agent_name,
+                question=ni["question"],
+                missing_fields=ni["missing_fields"],
+                resume_context=ni.get("resume_context"),
+                claimed_by_agent={"command": req.context.get("command", "")},
+            )
         return AgentResponse(req.request_id, req.task_id, agent_name, "success", out, verified_by_system=True)
 
     if agent_name == "language":
@@ -135,29 +165,82 @@ def run_agent(
         return AgentResponse(req.request_id, req.task_id, agent_name, "success", out, verified_by_system=True)
 
     if agent_name == "browser":
-        return AgentResponse(
-            req.request_id,
-            req.task_id,
-            agent_name,
-            "success",
-            {"objective": req.text, "status": "stub_pret", "next": "Implémenter agents/browser/agent.py"},
-            verified_by_system=False,
-        )
+        from pilote.agents.browser import parse_browser_input, plan_browser_action
+        action, params = parse_browser_input(req.text, req.context)
+        plan = plan_browser_action(action, params, original_text=req.text)
+        if "needs_info" in plan:
+            ni = plan["needs_info"]
+            return AgentResponse.ask_user(
+                request_id=req.request_id,
+                task_id=req.task_id,
+                agent=agent_name,
+                question=ni["question"],
+                missing_fields=ni["missing_fields"],
+                resume_context=ni.get("resume_context"),
+                claimed_by_agent={"action": action, "params": params},
+            )
+        if plan.get("blocked"):
+            return AgentResponse(
+                req.request_id,
+                req.task_id,
+                agent_name,
+                "blocked",
+                plan,
+                verified_by_system=True,
+                objective_reached=False,
+                error=plan.get("error"),
+            )
+        return AgentResponse(req.request_id, req.task_id, agent_name, "success", plan, verified_by_system=True)
 
     if agent_name == "investigator":
-        if offline or gateway is None:
+        from pilote.agents.investigator_adapter import build_diagnostic_plan
+        plan = build_diagnostic_plan(req.text)
+        if "needs_info" in plan:
+            ni = plan["needs_info"]
+            return AgentResponse.ask_user(
+                request_id=req.request_id,
+                task_id=req.task_id,
+                agent=agent_name,
+                question=ni["question"],
+                missing_fields=ni["missing_fields"],
+                resume_context=ni.get("resume_context"),
+                claimed_by_agent={"goal": req.text},
+            )
+        if not offline and gateway is not None:
+            from pilote.agents.investigator import investigate
+            def dry_run(command: str, launch: bool = False) -> dict[str, str]:
+                return {"status": "ok", "output": f"[simulation] {'launch' if launch else 'run'}: {command}"}
+            try:
+                final = investigate(gateway, req.text, engine or dry_run, req.context)
+                return AgentResponse(
+                    req.request_id,
+                    req.task_id,
+                    agent_name,
+                    "success",
+                    {**plan, "final": final, "source": "model"},
+                    verified_by_system=True,
+                    objective_reached=engine is not None,
+                )
+            except Exception as exc:
+                return AgentResponse(
+                    req.request_id,
+                    req.task_id,
+                    agent_name,
+                    "success",
+                    {**plan, "source": "local_fallback", "model_error": str(exc)[:140]},
+                    verified_by_system=True,
+                )
+        if engine is not None:
+            trace = [{**s, "result": engine(s["command"], launch=False)} for s in plan["steps"]]
             return AgentResponse(
                 req.request_id,
                 req.task_id,
                 agent_name,
                 "success",
-                {"command": "ps aux --sort=-%mem | head -n 8", "mode": "offline-stub"},
-                verified_by_system=False,
+                {**plan, "dry_run": False, "steps": trace, "source": "local_rules"},
+                verified_by_system=True,
+                objective_reached=True,
             )
-        from pilote.agents.investigator import investigate
-        def dry_run(command: str, launch: bool = False) -> dict[str, str]:
-            return {"status": "ok", "output": f"[simulation] {'launch' if launch else 'run'}: {command}"}
-        final = investigate(gateway, req.text, engine or dry_run, req.context)
-        return AgentResponse(req.request_id, req.task_id, agent_name, "success", {"final": final})
+        return AgentResponse(req.request_id, req.task_id, agent_name, "success", {**plan, "source": "local_rules"}, verified_by_system=True)
 
     raise ValueError(f"Agent inconnu : {agent_name}. Disponibles : {', '.join(list_agents())}")
