@@ -1,4 +1,4 @@
-# Module Agent : Agent Enquêteur
+# Module Agent : Agent Enquêteur (v2)
 
 - **Identifiant** : `investigator`
 - **Responsable** : Partenaire
@@ -8,7 +8,7 @@
 
 ## Rôle
 
-Résout une demande de diagnostic ou de recherche en plusieurs étapes (max 6) : propose une commande, passe par le Garde, lit le résultat tronqué et conclut.
+Diagnostic Linux lecture seule (disque, RAM, CPU, réseau, services, journaux, fichiers), max 6 étapes, filtre de sécurité et needs_info si demande trop vague.
 
 ## Règle d'isolation
 
