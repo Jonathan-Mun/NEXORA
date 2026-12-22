@@ -12,11 +12,13 @@ for p in (SRC, AGENT_DIR):
 from pilote.agents.contracts import AgentRequest
 from pilote.agents.language import (
     FALLBACK,
+    SYSINFO_REPLACEMENT,
     SYSTEM,
     TIME_REPLACEMENT,
     answer,
     clean_for_speech,
     has_fake_action_claim,
+    has_fake_sysinfo_claim,
     has_fake_time_claim,
 )
 from pilote.gateway.base import GatewayError, LLMResponse
@@ -137,3 +139,13 @@ def test_poeme_minuit_non_bloque():
     line = "Il est minuit sur la ville endormie."
     assert not has_fake_time_claim(line, "")
     assert answer(Gateway([_Scripted(line)]), "écris un vers", []) == line
+
+
+def test_hallucination_sysinfo_bloquee_sans_resultat_verifie():
+    fake = "OS: Ubuntu 22.04 LTS x86_64\nKernel: 6.5.0-28-generic\nCPU: Intel Core i7\nGPU: GTX 1650"
+    assert has_fake_sysinfo_claim(fake, "")
+    assert answer(Gateway([_Scripted(fake)]), "bah utilise ça pour un exemple", []) == SYSINFO_REPLACEMENT
+
+    # Autorisée si le contexte vérifié contient réellement la sortie système.
+    verified = [{"agent": "investigator", "status": "success", "verified_by_system": True, "objective_reached": True, "claimed_by_agent": {"final": fake}}]
+    assert answer(Gateway([_Scripted(fake)]), "résume", [], verified_results=verified) == clean_for_speech(fake)

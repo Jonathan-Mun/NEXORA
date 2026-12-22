@@ -37,6 +37,10 @@ TIME_REPLACEMENT = (
     "Je n'ai pas accès à l'heure exacte ici. "
     "Demandez « quelle heure est-il ? » pour que l'agent système la vérifie."
 )
+SYSINFO_REPLACEMENT = (
+    "Je n'ai pas exécuté de commande système pour cette demande, donc je ne peux pas afficher les vraies informations de votre PC. "
+    "Demandez par exemple de vérifier votre version d'Ubuntu ou de lancer l'outil installé."
+)
 
 # Filet de sécurité étendu (début OU après un mot d'introduction : « Voilà, j'ai créé... »).
 _VERBS = (
@@ -66,6 +70,10 @@ _TIME_CLAIM = re.compile(
     re.I,
 )
 _VERIFIED_TIME_VALUE = re.compile(r"\b\d{1,2}\s*(?:h|:)\s*\d{2}\b", re.I)
+_SYSINFO_LABELS = re.compile(
+    r"\b(OS|Kernel|Uptime|Packages|Shell|Resolution|CPU|GPU|Memory)\s*:",
+    re.I,
+)
 
 HISTORY = 30        # messages gardés en mémoire de conversation
 MAX_REPLY_TOKENS = 700
@@ -95,6 +103,22 @@ def has_fake_time_claim(text: str, verified_context: str = "") -> bool:
         return False
     if verified_context and _VERIFIED_TIME_VALUE.search(verified_context):
         return False
+    return True
+
+
+def has_fake_sysinfo_claim(text: str, verified_context: str = "") -> bool:
+    """Bloque une fausse sortie système (ex: OS:/Kernel:/CPU:/GPU:) non présente dans les résultats vérifiés."""
+    if not text:
+        return False
+    norm_text = text.replace("\\n", "\n")
+    hits = {m.group(1).lower() for m in _SYSINFO_LABELS.finditer(norm_text)}
+    if len(hits) < 3:
+        return False
+    if verified_context:
+        norm_ctx = verified_context.replace("\\n", "\n")
+        ctx_hits = {m.group(1).lower() for m in _SYSINFO_LABELS.finditer(norm_ctx)}
+        if len(ctx_hits) >= 2:
+            return False
     return True
 
 
@@ -143,4 +167,6 @@ def answer(
         return CLAIM_REPLACEMENT
     if has_fake_time_claim(reply, verified_context):
         return TIME_REPLACEMENT
+    if has_fake_sysinfo_claim(reply, verified_context):
+        return SYSINFO_REPLACEMENT
     return reply
