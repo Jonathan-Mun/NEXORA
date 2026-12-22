@@ -1,6 +1,6 @@
 {
   "id": "execution",
-  "name": "Agent d'exécution",
+  "name": "Agent d'exécution (v2)",
   "owner": "Jonathan",
   "status": "implemented",
   "language": "python",

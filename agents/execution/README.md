@@ -1,4 +1,4 @@
-# Module Agent : Agent d'exécution
+# Module Agent : Agent d'exécution (v2)
 
 - **Identifiant** : `execution`
 - **Responsable** : Jonathan
@@ -8,7 +8,7 @@
 
 ## Rôle
 
-Normalise les chemins Linux, construit un plan validé et délègue systématiquement l'exécution au Garde Rust (`pilote-guard`) et au moteur (`pilote-engine`).
+Prend en charge les 10 actions système (dont set_volume percent/delta), pré-contrôle aligné Garde Rust, dry-run en standalone et needs_info si paramètre manquant.
 
 ## Règle d'isolation
 
@@ -25,5 +25,5 @@ python -m pytest agents/execution/test_agent.py -q
 tools/dev.sh chat-agent execution
 
 # Test ponctuel en ligne de commande
-python -m pilote.agents.standalone --agent execution --text "df -h" --offline
+python -m pilote.agents.standalone --agent execution --text "baisse le volume de 15%" --offline
 ```
