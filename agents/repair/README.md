@@ -1,4 +1,4 @@
-# Module Agent : Agent de Réparation
+# Module Agent : Agent de Réparation (v2)
 
 - **Identifiant** : `repair`
 - **Responsable** : Partenaire
@@ -8,7 +8,7 @@
 
 ## Rôle
 
-Diagnostique un échec d'exécution (d'abord par règles déterministes instantanées, puis par modèle IA) et propose au plus 3 étapes soumises au Garde.
+Règles déterministes étendues (dpkg, verrou apt, ModuleNotFoundError, disque plein, port occupé, permission denied, DNS, git), filtre anti-rm, max 3 étapes, needs_info et délégation IA.
 
 ## Règle d'isolation
 

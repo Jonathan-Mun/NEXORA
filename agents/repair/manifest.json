@@ -1,6 +1,6 @@
 {
   "id": "repair",
-  "name": "Agent de Réparation",
+  "name": "Agent de Réparation (v2)",
   "owner": "Partenaire",
   "status": "implemented",
   "language": "python",
