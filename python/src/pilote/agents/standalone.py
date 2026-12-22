@@ -72,13 +72,47 @@ def main() -> int:
             call_ctx = {**ctx, "history": list(history)} if args.agent == "language" else dict(ctx)
             query = text
             if pending_resume is not None:
-                call_ctx["resume_from"] = pending_resume
-                call_ctx["user_clarification"] = text
-                orig = str((pending_resume.get("resume_context") or {}).get("original_text", "")).strip()
-                if orig and args.agent == "classifier":
-                    patched = re.sub(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]*\.{2,}", text, orig)
-                    query = patched if patched != orig else f"{orig} (précision utilisateur : {text})"
-                pending_resume = None
+                if text.lower() in ("annule", "annuler", "laisse tomber", "cancel"):
+                    pending_resume = None
+                    print("Demande en attente annulée.")
+                    continue
+                if text.startswith("{"):
+                    pending_resume = None
+                else:
+                    call_ctx["resume_from"] = pending_resume
+                    call_ctx["user_clarification"] = text
+                    rctx = pending_resume.get("resume_context") or {}
+                    orig = str(rctx.get("original_text", "")).strip()
+                    if args.agent in ("classifier", "browser") and orig:
+                        m_mail = re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", text)
+                        replacement = m_mail.group(0) if m_mail else text
+                        patched = re.sub(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]*\.{2,}", replacement, orig)
+                        query = patched if patched != orig else f"{orig} (précision utilisateur : {text})"
+                    elif args.agent == "execution" and rctx.get("action"):
+                        r_action = rctx["action"]
+                        r_params = dict(rctx.get("params") or {})
+                        missing_fields = list(pending_resume.get("missing_fields") or [])
+                        if missing_fields == ["content"]:
+                            r_params["content"] = text
+                        elif missing_fields == ["path"]:
+                            r_params["path"] = text
+                        elif missing_fields == ["folder"]:
+                            r_params["folder"] = text
+                        elif missing_fields == ["app"]:
+                            r_params["app"] = text
+                        elif missing_fields == ["percent_or_delta"]:
+                            m_num = re.search(r"([+-]?\d{1,3})", text)
+                            if m_num:
+                                r_params.pop("percent", None)
+                                r_params.pop("delta", None)
+                                if text.lstrip().startswith(("+", "-")) or any(w in text.lower() for w in ("baisse", "monte", "diminue", "augmente")):
+                                    v = int(m_num.group(1))
+                                    r_params["delta"] = -abs(v) if "baisse" in text.lower() or "diminue" in text.lower() else v
+                                else:
+                                    r_params["percent"] = int(m_num.group(1))
+                        call_ctx["action"] = r_action
+                        call_ctx["params"] = r_params
+                    pending_resume = None
             resp = run_agent(args.agent, query, context=call_ctx, gateway=gw, offline=args.offline)
             if args.agent == "language" and resp.status == "success":
                 reply = str(resp.claimed_by_agent.get("text", ""))
