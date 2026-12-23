@@ -1,7 +1,9 @@
 """Outils système : info machine, recherche de fichiers, commande contrôlée."""
 from __future__ import annotations
 
+import fnmatch
 import os
+import re
 import platform
 import shlex
 import shutil
@@ -31,6 +33,8 @@ def find_files(params: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
     kind = str(params.get("kind") or "any").strip().lower()
     pattern = str(params.get("pattern") or "").strip().lower()
     max_results = max(1, min(200, int(params.get("max_results") or 50)))
+    max_size_kb = params.get("max_size_kb")
+    max_size_bytes = int(float(max_size_kb) * 1024) if max_size_kb not in (None, "") else None
     raw_dir = str(params.get("directory") or "").strip() or None
     try:
         base = _resolve_under_home(raw_dir)
@@ -55,11 +59,23 @@ def find_files(params: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
             fp = Path(root) / fn
             if exts and fp.suffix.lower() not in exts:
                 continue
-            if pattern and pattern not in fn.lower():
-                continue
+            if pattern:
+                fn_low = fn.lower()
+                if any(ch in pattern for ch in "*?[]"):
+                    if not fnmatch.fnmatch(fn_low, pattern):
+                        continue
+                else:
+                    tokens = [t for t in re.split(r"[\s,;]+", pattern) if t]
+                    if len(tokens) > 1:
+                        if not all(t in fn_low for t in tokens):
+                            continue
+                    elif pattern not in fn_low:
+                        continue
             try:
                 st = fp.stat()
             except OSError:
+                continue
+            if max_size_bytes is not None and st.st_size > max_size_bytes:
                 continue
             items.append({"path": str(fp), "name": fn, "size_bytes": st.st_size})
             if len(items) >= max_results:
@@ -117,6 +133,14 @@ def run_command(params: dict[str, Any], dry_run: bool = False) -> dict[str, Any]
     cmd = str(params.get("command") or "").strip()
     if not cmd:
         return {"ok": False, "data": {}, "verified": False, "error": "Commande vide", "recoverable": False}
+    if re.search(r"\$[A-Za-z_]\w*\.[A-Za-z_]", cmd):
+        return {
+            "ok": False,
+            "data": {"command": cmd},
+            "verified": False,
+            "error": "Référence NEXORA non résolue dans la commande shell — utilise un outil dédié (ex: system.trash_files) avec items: '$cle.items'",
+            "recoverable": False,
+        }
     if dry_run:
         return {"ok": True, "data": {"dry_run": True, "command": cmd, "stdout": f"[DRY-RUN] {cmd}"}, "verified": True, "error": None, "recoverable": False}
 
