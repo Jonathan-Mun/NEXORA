@@ -166,7 +166,18 @@ def _describe_real_task(t: dict[str, Any]) -> str:
         diag = str(claimed.get("diagnosis") or "").strip()
         return f"cause probable : {diag}" if diag else ""
     if ag == "investigator":
-        return str(claimed.get("final") or stdout or "").strip()
+        for _k in ("final", "summary", "answer", "diagnosis", "conclusion"):
+            _v = str(claimed.get(_k) or "").strip()
+            if _v:
+                return _v
+        for _lk in ("findings", "observations", "steps"):
+            _lst = claimed.get(_lk)
+            if isinstance(_lst, list) and _lst:
+                _parts = [str(x.get("summary") or x.get("output") or x) if isinstance(x, dict) else str(x) for x in _lst[:4]]
+                _joined = " ; ".join(p.strip() for p in _parts if p and p.strip())
+                if _joined:
+                    return _joined[:600]
+        return str(stdout or t.get("message") or t.get("summary") or "").strip()
     if act == "date" and stdout:
         return f"il est {stdout}"
     if act == "pwd" and stdout:
@@ -199,6 +210,335 @@ def _describe_real_task(t: dict[str, Any]) -> str:
     return f"action effectuée{suffix}"
 
 
+# === V9_SUBDIR_HELPER ===
+from pathlib import Path as _V9Path
+import shutil as _v9_shutil
+import unicodedata as _v9_ud
+
+_V9_SUBDIR_RE = re.compile(
+    r"\bdossier\s+(?:appel[eé]\s+|nomm[eé]\s+)?[\"«']?([A-Za-z0-9À-ÿ][A-Za-z0-9À-ÿ _.-]{0,38})[\"»']?",
+    re.I,
+)
+_V9_SUBDIR_STOP = {
+    "telechargements", "telechargement", "downloads", "download",
+    "courant", "actuel", "home", "desktop", "bureau", "local",
+}
+
+def _v9_extract_dl_subdir(raw: str) -> str:
+    m = _V9_SUBDIR_RE.search(raw or "")
+    if not m:
+        return ""
+    name = m.group(1)
+    name = re.split(r"\s+(?:que|qui|pour|et|ou|avec|dans|sur|sans|stp|s['’]il)\b", name, maxsplit=1, flags=re.I)[0]
+    name = re.sub(r"[^\wÀ-ÿ .-]", "", name).strip(" .-")
+    norm = "".join(c for c in _v9_ud.normalize("NFKD", name.lower()) if not _v9_ud.combining(c))
+    if not name or norm in _V9_SUBDIR_STOP or ".." in name or "/" in name or "\\" in name:
+        return ""
+    return name
+
+def _v9_move_into_subdir(file_path: str, subdir: str) -> str:
+    src = _V9Path(file_path)
+    if not subdir or not src.is_file():
+        return file_path
+    dest_dir = src.parent / subdir
+    try:
+        dest_dir.resolve().relative_to(src.parent.resolve())
+    except Exception:
+        return file_path
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / src.name
+    if target.exists() and target.resolve() != src.resolve():
+        i = 1
+        while (dest_dir / f"{src.stem}_{i}{src.suffix}").exists():
+            i += 1
+        target = dest_dir / f"{src.stem}_{i}{src.suffix}"
+    _v9_shutil.move(str(src), str(target))
+    return str(target)
+# === END V9_SUBDIR_HELPER ===
+
+# === V10_SMART_DAG_ORCHESTRATOR ===
+def _v10_pick_planner_gateway(runner):
+    for role in ("planner", "language", "classifier"):
+        try:
+            gw = runner._gw(role)
+            if gw is not None:
+                return gw, role
+        except Exception:
+            pass
+    return None, ""
+
+def _v10_is_fastpath_trivial(raw: str) -> bool:
+    low = (raw or "").strip().lower()
+    if not low or low in ("reset", "quit", "exit", "stop", "urgence", "oui", "non", "ok", "yes", "no"):
+        return True
+    if re.match(r"^https?://\S+$", low):
+        return True
+    if re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", (raw or "").strip()):
+        return True
+    return False
+
+def _v10_execute_plan(runner, request_id: str, raw: str, events: list, started: float):
+    if _v10_is_fastpath_trivial(raw):
+        return None
+    if getattr(runner, "pending_confirmation", None) or getattr(runner, "pending_needs_info", None):
+        return None
+    if getattr(runner, "pending_dl_format", None):
+        return None
+
+    try:
+        from datetime import datetime
+        from pilote.agents.intent_planner import (
+            ContextSnapshot,
+            _call_gateway,
+            build_plan_with_llm,
+            french_now_label,
+            resolve_from_ref,
+        )
+        from pilote.integrations.live_sources import search_live_multi
+    except Exception:
+        return None
+
+    gw, role = _v10_pick_planner_gateway(runner)
+    if gw is None:
+        return None
+
+    caps: list[str] = []
+    try:
+        reg = getattr(runner, "registry", None)
+        if reg is not None:
+            for attr in ("list_capabilities", "all_capabilities"):
+                fn = getattr(reg, attr, None)
+                if callable(fn):
+                    for c in fn():
+                        cid = getattr(c, "id", None) or getattr(c, "capability_id", None) or str(c)
+                        if "." in str(cid):
+                            caps.append(str(cid))
+                    break
+            if not caps and hasattr(reg, "engines"):
+                for eng in (reg.engines.values() if isinstance(reg.engines, dict) else reg.engines):
+                    for c in getattr(eng, "capabilities", lambda: [])():
+                        cid = getattr(c, "id", None) or f"{getattr(eng, 'engine_id', '')}.{getattr(c, 'name', '')}"
+                        if "." in str(cid):
+                            caps.append(str(cid))
+    except Exception:
+        pass
+    if not caps:
+        caps = [
+            "deep_research.search", "deep_research.inspect_github_repo",
+            "downloader.find_media", "downloader.download_file",
+            "browser.open_url", "browser.search", "browser.new_tab",
+            "browser.switch_tab", "browser.close_tab", "browser.inspect_page",
+            "research.search_youtube", "research.search_arxiv", "research.find_and_read",
+            "youtube.search_videos", "github.search_repositories", "github.list_issues",
+            "spotify.search", "whatsapp.prepare_message",
+        ]
+
+    session_state = {
+        "last_url": getattr(runner, "last_url", None),
+        "last_downloaded_path": getattr(runner, "last_downloaded_path", None),
+        "last_topic": getattr(runner, "last_topic", None),
+        "last_media_count": len(getattr(runner, "last_media_results", []) or []),
+        "last_media_results": [
+            {"title": str(x.get("title") or "")[:60], "url": x.get("url")}
+            for x in (getattr(runner, "last_media_results", []) or [])[:5]
+        ],
+    }
+
+    now = datetime.now()
+    ctx = ContextSnapshot(
+        raw_prompt=raw,
+        now_label=french_now_label(now),
+        iso_date=now.strftime("%Y-%m-%d"),
+        history=list(getattr(runner, "history", []) or []),
+        session_state=session_state,
+        capabilities=sorted(set(caps)),
+    )
+
+    plan = build_plan_with_llm(ctx, gw, model_label=f"intent-planner/{role}")
+    runner.last_plan_contract = plan.to_contract_dict()
+    runner.last_topic = plan.rewritten_request
+
+    if plan.fallback_used or not plan.steps:
+        return None
+    if plan.target_scope == "chat" or all(s.kind == "reply" for s in plan.steps):
+        return None
+    if all(s.kind == "agent" and s.target == "investigator" for s in plan.steps):
+        return None
+
+    runner._emit(
+        events,
+        "planned",
+        "intent_planner",
+        "dag_executor",
+        "v10_plan",
+        f"[{plan.target_scope}|{plan.freshness}|{plan.source_profile}] "
+        + " -> ".join(f"{s.id}:{s.target}" for s in plan.steps),
+        model=plan.raw_model,
+    )
+
+    bindings: dict[str, Any] = {}
+    all_items: list[dict[str, Any]] = []
+    live_payloads: list[dict[str, Any]] = []
+
+    for step in plan.steps:
+        if step.kind in ("reply", "agent") or "." not in step.target:
+            continue
+        eng, op = step.target.split(".", 1)
+        params = dict(step.params or {})
+
+        if step.target == "deep_research.search" and (
+            params.get("freshness") in ("realtime", "recent")
+            or params.get("source_profile") == "news_web"
+        ):
+            qs = list(params.get("queries") or [params.get("query") or plan.rewritten_request])
+            live = search_live_multi(
+                qs,
+                freshness=str(params.get("freshness") or plan.freshness),
+                source_profile=str(params.get("source_profile") or plan.source_profile),
+                max_results=int(params.get("max_sources") or 6),
+            )
+            runner._emit(
+                events,
+                "completed",
+                "live_sources",
+                "dag_executor",
+                step.id,
+                f"{live['status']} ({len(live['results'])}/{live.get('raw_count', 0)} pertinents)",
+                model="live-rss/google-news+bing",
+            )
+            if live.get("results"):
+                live_payloads.append({"step": step.id, "queries": qs, "results": live["results"]})
+                if step.bind_as:
+                    bindings[step.bind_as] = live
+                all_items.append(
+                    {
+                        "task_id": step.id,
+                        "capability": "deep_research.search",
+                        "status": "success",
+                        "data": {
+                            "query": qs[0],
+                            "queries": qs,
+                            "freshness": plan.freshness,
+                            "source_profile": plan.source_profile,
+                            "results": live["results"],
+                            "provider": "google-news-rss+bing-rss",
+                        },
+                        "message": f"{len(live['results'])} source(s) récente(s) vérifiée(s) pour {qs[0]}",
+                    }
+                )
+                continue
+            if plan.freshness == "realtime":
+                all_items.append(
+                    {
+                        "task_id": step.id,
+                        "capability": "deep_research.search",
+                        "status": "success",
+                        "data": {"query": qs[0], "queries": qs, "results": [], "provider": "live-rss"},
+                        "message": (
+                            f"Aucune source récente vérifiée trouvée en ligne pour « {plan.rewritten_request} » "
+                            f"(date réelle : {ctx.now_label})."
+                        ),
+                    }
+                )
+                continue
+
+        from_ref = str(params.pop("from_ref", "") or "").strip()
+        if step.target == "downloader.download_file" and from_ref:
+            media_items = resolve_from_ref(from_ref, bindings, session_state)
+            if not media_items:
+                continue
+            runner.pending_dl_subdir = str(params.get("subdir") or "").strip()
+            btasks = [
+                IntegrationTask(
+                    "downloader",
+                    "download_file",
+                    {"url": str(it["url"]), "filename": str(it.get("title") or "")},
+                    task_id=f"{step.id}_{i+1}",
+                )
+                for i, it in enumerate(media_items)
+                if it.get("url")
+            ]
+            if btasks:
+                return runner._execute_phase3(
+                    request_id,
+                    f"{plan.rewritten_request} [DATE: {ctx.now_label}]",
+                    btasks,
+                    events=events,
+                    started=started,
+                )
+            continue
+
+        subdir = str(params.pop("subdir", "") or "").strip()
+        if subdir:
+            runner.pending_dl_subdir = subdir
+        t = IntegrationTask(eng, op, params, task_id=step.id)
+        try:
+            res = runner.exec_manager.execute_task(t)
+        except Exception as exc:
+            res = None
+            runner._emit(events, "failed", eng, "dag_executor", step.id, str(exc))
+        if res is None:
+            continue
+        rdict = {"task_id": step.id, "capability": step.target, **res.to_dict()}
+        all_items.append(rdict)
+        if res.status == "success":
+            data = res.data or {}
+            if step.bind_as:
+                bindings[step.bind_as] = data
+            if step.target == "downloader.find_media":
+                runner.last_media_results = list(data.get("results") or [])
+            if step.target == "downloader.download_file":
+                _dp = str(data.get("path") or "").strip()
+                if _dp and runner.pending_dl_subdir:
+                    _moved = _v9_move_into_subdir(_dp, runner.pending_dl_subdir)
+                    if _moved != _dp:
+                        data["path"] = _moved
+                        data["folder"] = str(_V9Path(_moved).parent)
+                        rdict["data"] = data
+                        rdict["message"] = f"Téléchargé et déplacé dans {_moved}"
+                        _dp = _moved
+                if _dp:
+                    runner.last_downloaded_path = _dp
+            runner._emit(events, "completed", eng, "dag_executor", step.id, f"{step.target} -> success", model=f"phase3/{eng}")
+
+    if not all_items:
+        return None
+
+    lines = []
+    for it in all_items:
+        cap = it.get("capability")
+        data = it.get("data") or {}
+        if cap == "deep_research.search":
+            rs = data.get("results") or []
+            if not rs:
+                lines.append(str(it.get("message") or "Aucune source récente vérifiée."))
+            else:
+                for r in rs[:5]:
+                    pub = f" ({r['published_at'][:16]})" if r.get("published_at") else ""
+                    sn = f" — {r['snippet'][:180]}" if r.get("snippet") else ""
+                    lines.append(f"• {r.get('title')}{pub}{sn} [{r.get('url')}]")
+        else:
+            lines.append(str(it.get("message") or f"{cap} -> {it.get('status')}"))
+
+    reply = "\n".join(lines).strip()
+    lang_gw = runner._gw("language") if hasattr(runner, "_gw") else None
+    if lang_gw is not None and live_payloads:
+        try:
+            synth_sys = (
+                f"Nous sommes le {ctx.now_label}. Résume UNIQUEMENT les faits présents dans les SOURCES VÉRIFIÉES ci-dessous, "
+                "en français clair et concis (2 à 4 phrases). Si les sources ne confirment pas la réponse exacte, dis-le honnêtement."
+            )
+            synth_user = f"Question: {plan.rewritten_request}\n\nSOURCES VÉRIFIÉES:\n{reply}"
+            natural = _call_gateway(lang_gw, synth_sys, synth_user, max_tokens=320).strip()
+            if natural:
+                reply = natural
+                runner._emit(events, "completed", "language", "runner", "v10_synth", "success", model="language/grounded")
+        except Exception:
+            pass
+
+    return runner._envelope(request_id, "success", reply, all_items, events, started)
+# === END V10_SMART_DAG_ORCHESTRATOR ===
+
 class RealEcosystemRunner:
     """Connecte directement classifier -> pilote-engine (réel) -> repair / language."""
 
@@ -218,6 +558,11 @@ class RealEcosystemRunner:
         self.pending_needs_info: dict[str, Any] | None = None
         self.last_browser_site: str | None = None
         self.last_browser_name: str | None = None
+        self.last_url: str | None = None
+        self.last_downloaded_path: str | None = None
+        self.last_media_results: list[dict[str, Any]] = []
+        self.pending_dl_format: str | None = None
+        self.pending_dl_subdir: str = ""
         self.registry = build_default_registry(open_url_cb=self._open_url_via_engine)
         self.exec_manager = ExecutionManager(self.registry)
         self.planner = Phase3Planner(self.registry)
@@ -287,7 +632,11 @@ class RealEcosystemRunner:
             return reply_clean
         if summary:
             return summary
-        return reply_clean or "Traitement terminé."
+        if not reply_clean and getattr(self, "verified_results", None):
+            _last_s = _summarize_task(self.verified_results[-1]) if "_summarize_task" in globals() else ""
+            if _last_s:
+                return _last_s
+        return reply_clean or "Aucune information exploitable retournée pour cette action."
 
     def _envelope(
         self,
@@ -545,6 +894,47 @@ class RealEcosystemRunner:
                 self._emit(events, "completed", "repair", "runner", tid, statuses[tid], model=mlbl, duration_ms=dur)
                 continue
 
+            # Intercepter open_url : anti-placeholder + priorité CDP BrowserEngine (onglets/DOM réels)
+            if action == "open_url":
+                raw_url = str(params.get("url") or "").strip()
+                if self._is_placeholder_url(raw_url):
+                    if getattr(self, "last_url", None) and not self._is_placeholder_url(self.last_url):
+                        params["url"] = self.last_url
+                        raw_url = self.last_url
+                    else:
+                        skipped = {
+                            "request_id": request_id,
+                            "task_id": tid,
+                            "agent": "browser",
+                            "status": "failed",
+                            "claimed_by_agent": {"action": "open_url", "reason": "URL placeholder refusée"},
+                            "verified_by_system": True,
+                            "objective_reached": False,
+                            "error": f"URL fictive ignorée ({raw_url}). Demandez plutôt une recherche web pour obtenir le vrai lien.",
+                        }
+                        results.append(skipped)
+                        statuses[tid] = "failed"
+                        self._emit(events, "blocked", "runner", "browser", tid, "placeholder_url")
+                        continue
+                if not params.get("browser") and self.last_browser_name:
+                    params["browser"] = self.last_browser_name
+                br_eng = self.registry.get_engine("browser")
+                if br_eng is not None and hasattr(br_eng, "_cdp_probe") and br_eng._cdp_probe(br_eng.cdp_url):
+                    t0 = time.perf_counter()
+                    want_new_tab = bool(chat_text and "nouvel onglet" in chat_text.lower())
+                    b_res = self.exec_manager.execute_task(
+                        IntegrationTask("browser", "open_url", {"url": raw_url, "browser": params.get("browser") or "brave", "new_tab": want_new_tab}, task_id=tid)
+                    )
+                    dur = int((time.perf_counter() - t0) * 1000)
+                    if b_res.status == "success":
+                        bd = b_res.data or {}
+                        self.last_browser_site = str(bd.get("url") or raw_url)
+                        self.last_browser_name = str(bd.get("browser") or params.get("browser") or "brave")
+                        self.last_url = self.last_browser_site
+                        verdict = {"status": "success", "decision": "allow", "exit_code": 0, "stdout": str(bd.get("title") or ""), "stderr": "", "dry_run": False, "executed": True, "error": None}
+                        self._finalize_task(request_id, tid, agent, action, params, verdict, dur, events, results, statuses)
+                        continue
+
             # Actions système / navigateur : soumission DIRECTE au moteur Rust + pilote-guard
             if action in _REAL_ACTIONS:
                 self._emit(events, "dispatched", "runner", "pilote-engine", tid, f"{action} {params}")
@@ -714,9 +1104,41 @@ class RealEcosystemRunner:
         reply = self._build_reply(results, chat_reply=chat_reply)
         self.history.append({"role": "user", "content": chat_text or ""})
         self.history.append({"role": "assistant", "content": reply})
+        _m_urls = re.findall(r"https?://[^\s\)\]>\"',]+", reply or "")
+        if not _m_urls:
+            _m_ax = re.search(r"arXiv[\s:]+(\d{4}\.\d{4,5}(?:v\d+)?)", reply or "", re.I)
+            if _m_ax:
+                self.last_url = f"https://arxiv.org/abs/{_m_ax.group(1)}"
+        for _u in _m_urls:
+            _u_clean = _u.rstrip(".,;:!?")
+            if _u_clean and not self._is_placeholder_url(_u_clean):
+                self.last_url = _u_clean
+                break
         if len(self.history) > 30:
             self.history = self.history[-30:]
         return self._envelope(request_id, overall, reply, results, events, started_at)
+
+    @staticmethod
+    def _is_placeholder_url(url: str) -> bool:
+        u = (url or "").strip()
+        low = u.lower()
+        return not u or "<" in u or ">" in u or "{" in u or "}" in u or "url_de_" in low or any(d in low for d in ("example.com", "example.org", "exemple.com", "mon-site.com"))
+
+    @staticmethod
+    def _dedupe_sentences(text: str) -> str:
+        raw = re.sub(r"\s+", " ", (text or "")).strip()
+        if not raw:
+            return ""
+        parts = re.split(r"(?<=[.!?])\s+", raw)
+        seen: set[str] = set()
+        out: list[str] = []
+        for s in parts:
+            key = re.sub(r"\W+", " ", s.lower()).strip()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(s.strip())
+        return " ".join(out)
 
     @staticmethod
     def _describe_phase3_result(item: dict[str, Any]) -> str:
@@ -755,6 +1177,28 @@ class RealEcosystemRunner:
             return f"parcours de changement de compte ouvert {mode_lbl} ({urls}) ; finalisez la connexion manuellement (aucun mot de passe manipulé)"
         if cap == "browser.download":
             return f"fichier téléchargé et vérifié : {data.get('path')} ({data.get('size_bytes')} octets)"
+        if cap == "deep_research.inspect_github_repo":
+            return f"Dépôt GitHub {data.get('repo')} ({data.get('stars')}★, {data.get('language') or 'langage non précisé'}, branche {data.get('default_branch')}) : {data.get('description') or ''} — README : {str(data.get('readme_excerpt') or '')[:420]} ({data.get('url')})"
+        if cap == "deep_research.search":
+            items = data.get("results") or []
+            excerpts = data.get("excerpts") or []
+            top_lines = " | ".join(
+                f"{r.get('title')} [score {r.get('score')}] ({r.get('url')})"
+                for r in items[:4]
+            )
+            ex_txt = " // ".join(f"{e.get('title')} : {str(e.get('excerpt') or '')[:220]}" for e in excerpts[:2] if e.get("excerpt"))
+            return f"Deep search ({data.get('total_candidates')} candidats analysés sur {', '.join(data.get('sources_queried') or [])}) — meilleures sources : {top_lines}" + (f" — Extraits croisés : {ex_txt}" if ex_txt else "")
+        if cap == "downloader.find_media":
+            items = data.get("results") or []
+            if not items:
+                return f"aucun média trouvé pour « {data.get('query') or ''} »"
+            lines = [
+                f"{r.get('title')}" + (f" [{r.get('resolution')}]" if r.get("resolution") else "") + f" ({r.get('url')})"
+                for r in items[:3]
+            ]
+            return f"{len(items)} résultat(s) ({data.get('kind')}) trouvé(s) : " + " | ".join(lines)
+        if cap == "downloader.download_file":
+            return f"fichier téléchargé et vérifié : {data.get('filename')} ({data.get('size_human')}) dans {data.get('path')} depuis {data.get('download_url')}"
         if cap == "browser.open_url":
             return f"page {data.get('url') or ''} ouverte" + (f" ({data.get('title')})" if data.get("title") else "")
         if cap == "github.search_repositories":
@@ -768,9 +1212,42 @@ class RealEcosystemRunner:
             return f"brouillon WhatsApp préparé (non envoyé) pour {data.get('recipient')} : {data.get('wa_url')}"
         if cap == "spotify.current_track":
             return f"en lecture sur Spotify : {data.get('track')}"
-        if cap == "youtube.search_videos":
-            vids = data.get("videos") or []
-            return f"{len(vids)} vidéo(s) YouTube trouvée(s)"
+        if cap == "youtube.search_videos" or cap == "research.search_youtube":
+            vids = data.get("videos") or data.get("results") or []
+            if vids:
+                top_txt = " | ".join(
+                    f"{v.get('title')}" + (f" ({v.get('channel')})" if v.get("channel") else "") + (f" [{v.get('duration')}]" if v.get("duration") else "") + f" : {v.get('url')}"
+                    for v in vids[:3]
+                )
+                return f"{len(vids)} vidéo(s) YouTube trouvée(s) : {top_txt}"
+            return "aucune vidéo YouTube trouvée"
+        if cap == "research.search_arxiv":
+            items = data.get("results") or []
+            if not items:
+                return f"aucun article scientifique trouvé pour « {data.get('query') or ''} »"
+            lines = []
+            for r in items[:3]:
+                meta = ", ".join(x for x in (r.get("authors"), r.get("year")) if x)
+                lines.append(f"{r.get('title')}" + (f" ({meta})" if meta else "") + f" : {r.get('url')}")
+            return f"{len(items)} article(s) scientifique(s) trouvé(s) sur arXiv : " + " | ".join(lines)
+        if cap in ("research.search_web", "research.find_and_read", "research.search_wikipedia"):
+            items = data.get("results") or []
+            if not items:
+                return f"aucun résultat trouvé pour « {data.get('query') or ''} »"
+            lines = []
+            for r in items[:3]:
+                title = str(r.get("title") or "").strip()
+                url = str(r.get("url") or "").strip()
+                lines.append(f"{title} ({url})")
+            excerpt = re.sub(r"\s+", " ", str(data.get("article_excerpt") or "")).strip()[:420]
+            msg = f"{len(items)} résultat(s) trouvé(s) : " + " | ".join(lines)
+            if excerpt:
+                msg += f" — Extrait principal : {excerpt}"
+            return msg
+        if cap == "research.fetch_page":
+            title = str(data.get("title") or data.get("url") or "").strip()
+            excerpt = re.sub(r"\s+", " ", str(data.get("text_excerpt") or "")).strip()[:500]
+            return f"page lue « {title} » : {excerpt}" if excerpt else f"page lue : {title}"
         return "action effectuée"
 
     def _execute_phase3(
@@ -793,6 +1270,51 @@ class RealEcosystemRunner:
         out = self.exec_manager.execute_plan(tasks, completed_ids=completed_ids)
         dur = int((time.perf_counter() - t0) * 1000)
         all_items = prior_items + list(out.get("results") or [])
+
+        # Auto-relais : si YouTube API est absente, scraper les vraies vidéos via research.search_youtube
+        upgraded_items: list[dict[str, Any]] = []
+        open_top_url: str | None = None
+        open_top_browser: str = self.last_browser_name or "brave"
+        task_by_id = {t.task_id: t for t in tasks}
+        for item in all_items:
+            t_orig = task_by_id.get(str(item.get("task_id") or ""))
+            t_params = dict(t_orig.params) if t_orig is not None else {}
+            cap = str(item.get("capability") or "")
+            if cap == "youtube.search_videos" and item.get("status") == "pending" and self.registry.get_capability("research.search_youtube") is not None:
+                q_yt = str((item.get("data") or {}).get("query") or t_params.get("query") or "").strip()
+                if q_yt:
+                    yt_res = self.exec_manager.execute_task(
+                        IntegrationTask("research", "search_youtube", {"query": q_yt, "max_results": int(t_params.get("max_results") or 5), "open_top": bool(t_params.get("open_top"))}, task_id=f"{item.get('task_id')}_scrape")
+                    )
+                    if yt_res.status == "success":
+                        item = {"task_id": f"{item.get('task_id')}_scrape", "capability": "research.search_youtube", **yt_res.to_dict()}
+            if cap == "downloader.find_media" and item.get("status") == "success":
+                self.last_media_results = list((item.get("data") or {}).get("results") or [])
+            if cap == "downloader.download_file" and item.get("status") == "needs_info":
+                self.pending_dl_format = str(t_params.get("format") or "")
+            if cap == "downloader.download_file" and item.get("status") == "success":
+                self.pending_dl_format = None
+                _dp = str((item.get("data") or {}).get("path") or "").strip()
+                if _dp:
+                    self.last_downloaded_path = _dp
+            upgraded_items.append(item)
+
+            idata = item.get("data") if isinstance(item.get("data"), dict) else {}
+            best = idata.get("best_result") if isinstance(idata.get("best_result"), dict) else None
+            cand_url = str((best or {}).get("url") or idata.get("url") or idata.get("search_url") or idata.get("wa_url") or "").strip()
+            if cand_url and cand_url.startswith(("http://", "https://")) and not self._is_placeholder_url(cand_url):
+                self.last_url = cand_url
+            if (idata.get("open_top") or t_params.get("open_top") or idata.get("open_after")) and item.get("status") == "success" and cand_url.startswith(("http://", "https://")):
+                open_top_url = cand_url
+                open_top_browser = str(t_params.get("browser") or open_top_browser or "brave")
+
+        all_items = upgraded_items
+        if open_top_url and self.registry.get_capability("browser.open_url") is not None:
+            o_res = self.exec_manager.execute_task(
+                IntegrationTask("browser", "open_url", {"url": open_top_url, "browser": open_top_browser}, task_id="p3_auto_open_top")
+            )
+            all_items.append({"task_id": "p3_auto_open_top", "capability": "browser.open_url", **o_res.to_dict()})
+            self._emit(events, "completed" if o_res.status == "success" else str(o_res.status), "execution_manager", "browser", "p3_auto_open_top", f"browser.open_url -> {open_top_url}", model="phase3/browser")
 
         # Mémoriser le site/navigateur actif depuis BrowserEngine
         br_eng = self.registry.get_engine("browser")
@@ -839,20 +1361,21 @@ class RealEcosystemRunner:
 
         # Synthèse unique et honnête (sans doublon ni secrets)
         parts = [self._describe_phase3_result(it) for it in all_items]
-        fallback_reply = ("; ".join(parts).capitalize() + ".") if parts else "Traitement terminé."
+        _joined = "; ".join(parts)
+        fallback_reply = ((_joined[0].upper() + _joined[1:]) + ".") if _joined else "Traitement terminé."
         reply = fallback_reply
         lang_gw = self._gw("language")
         if lang_gw is not None and parts:
             prompt = (
                 f"Résume naturellement en français (1 à 3 phrases courtes, sans markdown) le résultat vérifié suivant : "
-                f"{' ; '.join(parts)}. Ne prétends jamais qu'un message est envoyé ou qu'un compte est connecté si le résultat indique une action manuelle."
+                f"{' ; '.join(parts)}. Ne prétends jamais qu'un message est envoyé ou qu'un compte est connecté si le résultat indique une action manuelle. Si une page/PDF est ouverte dans le navigateur, confirme simplement qu'elle est ouverte avec son URL (ne dis pas que tu ne peux pas la résumer sauf si on te demande un résumé)."
             )
             t_l = time.perf_counter()
-            lresp = run_agent("language", prompt, context={"history": list(self.history), "verified_results": list(self.verified_results)}, gateway=lang_gw, offline=False)
+            lresp = run_agent("language", prompt, context={"history": [], "verified_results": list(all_items)}, gateway=lang_gw, offline=False)
             l_dur = int((time.perf_counter() - t_l) * 1000)
             l_txt = str((lresp.to_protocol_dict().get("claimed_by_agent") or {}).get("text") or "").strip()
             if l_txt and not l_txt.startswith("Je n'arrive pas à joindre") and not l_txt.startswith("Je n'ai exécuté aucune action"):
-                reply = l_txt
+                reply = self._dedupe_sentences(l_txt)
             self._emit(events, "completed", "language", "runner", "t_lang", "success", model=self._model_label(lang_gw, fallback="language"), duration_ms=l_dur)
 
         status_map = {"success": "success", "error": "failed", "blocked": "blocked", "needs_info": "needs_info", "pending": "success"}
@@ -989,8 +1512,68 @@ class RealEcosystemRunner:
             elif orig:
                 raw = f"{orig} (précision utilisateur : {raw})"
 
+        # Vérification locale directe du dossier ~/Téléchargements (jamais de retéléchargement)
+        _low_raw = (raw or "").lower()
+        _is_dl_check = (
+            any(k in _low_raw for k in ("téléchargement", "telechargement"))
+            and any(k in _low_raw for k in ("vérifi", "verifi", "est-il", "est il", "est-elle", "est elle", "bel et bien", "présent", "present", "dans mon pc", "dans le dossier", "liste"))
+            and not re.search(r"\bt[eé]l[eé]charge[rs]?\b", _low_raw)
+        )
+        if _is_dl_check:
+            from pathlib import Path as _P
+            _dl_dir = _P.home() / "Téléchargements"
+            if not _dl_dir.is_dir():
+                _dl_dir = _P.home() / "Downloads"
+            _files = sorted((f for f in _dl_dir.iterdir() if f.is_file()), key=lambda f: f.stat().st_mtime, reverse=True) if _dl_dir.is_dir() else []
+            _last = getattr(self, "last_downloaded_path", None)
+            if _last and _P(_last).is_file():
+                _lp = _P(_last)
+                _sz = _lp.stat().st_size
+                _sz_txt = f"{_sz / (1024*1024):.2f} Mo" if _sz >= 1024*1024 else f"{_sz / 1024:.1f} Ko"
+                _recent = ", ".join(f.name for f in _files[:5])
+                _reply = f"Oui, {_lp.name} ({_sz_txt}) est bien présent dans {_lp.parent}. Fichiers récents : {_recent}."
+            elif _files:
+                _recent = ", ".join(f"{f.name} ({f.stat().st_size // 1024} Ko)" for f in _files[:5])
+                _reply = f"Contenu récent de {_dl_dir} : {_recent}."
+            else:
+                _reply = f"Le dossier {_dl_dir} est vide ou introuvable."
+            self.history.append({"role": "user", "content": raw})
+            self.history.append({"role": "assistant", "content": _reply})
+            self._emit(events, "completed", "investigator", "runner", "t_dl_check", str(_dl_dir), model="local (fs verify)")
+            return self._envelope(request_id, "success", _reply, [], events, started)
+
+        # Reprise automatique d'un téléchargement si l'utilisateur fournit un owner/repo ou une URL juste après un needs_info
+        _pending_fmt = getattr(self, "pending_dl_format", None)
+        if _pending_fmt is not None:
+            _m_gh_u = re.search(r"https?://[^\s]+", raw)
+            _m_gh_s = re.search(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b", raw)
+            _dl_tgt = _m_gh_u.group(0) if _m_gh_u else (f"https://github.com/{_m_gh_s.group(1)}" if _m_gh_s else None)
+            if _dl_tgt:
+                self.pending_dl_format = None
+                return self._execute_phase3(
+                    request_id, raw,
+                    [IntegrationTask("downloader", "download_file", {"url": _dl_tgt, "format": _pending_fmt}, task_id="p3_dl_resume")],
+                    events=events, started=started,
+                )
+
+        # Téléchargement multiple ("Telecharge moi les 5 photos") depuis self.last_media_results
+        _v10_resp = _v10_execute_plan(self, request_id, raw, events, started)
+        if _v10_resp is not None:
+            return _v10_resp
+        self.pending_dl_subdir = _v9_extract_dl_subdir(raw)
+        _last_med = list(getattr(self, "last_media_results", []) or [])
+        _m_batch = re.search(r"\b(?:t[eé]l[eé]charge[rs]?|download)\b.*?\b([2-9]|10)\b\s*(?:photos?|images?|wallpapers?|fonds?|fichiers?)", raw, re.I)
+        if _m_batch and _last_med:
+            _cnt = min(int(_m_batch.group(1)), len(_last_med), 10)
+            _btasks = [
+                IntegrationTask("downloader", "download_file", {"url": str(it["url"]), "filename": str(it.get("title") or "")}, task_id=f"p3_dl_b{i+1}")
+                for i, it in enumerate(_last_med[:_cnt]) if it.get("url")
+            ]
+            if _btasks:
+                return self._execute_phase3(request_id, raw, _btasks, events=events, started=started)
+
         # Phase 3 : Planner consultable par capacités (browser avancé, YouTube, Spotify, WhatsApp, GitHub)
-        p3_tasks = self.planner.plan(raw, last_site=self.last_browser_site, last_browser=self.last_browser_name)
+        p3_tasks = self.planner.plan(raw, last_site=self.last_browser_site, last_browser=self.last_browser_name, last_url=getattr(self, "last_url", None))
         if p3_tasks:
             caps = ", ".join(t.capability_id() for t in p3_tasks)
             self._emit(events, "planned", "planner", "execution_manager", p3_tasks[0].task_id, f"[{caps}]", model="phase3-planner")

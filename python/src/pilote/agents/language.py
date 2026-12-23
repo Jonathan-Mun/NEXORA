@@ -90,11 +90,20 @@ def clean_for_speech(text: str) -> str:
     return t.strip()
 
 
+_MID_ACTION_CLAIM = re.compile(
+    r"\b(?:j['’](?:ouvre|lance|ex[eé]cute|cr[eé]e|supprime|envoie)|"
+    r"je\s+l['’](?:ouvre|envoie)|"
+    r"je\s+(?:vais|suis\s+en\s+train\s+d['’])\s*(?:ouvrir|lancer|ex[eé]cuter|envoyer|cr[eé]er|supprimer)|"
+    r"je\s+(?:lance|ouvre)\s+(?:la\s+page|le\s+lien|l['’]onglet|brave|firefox|chrome)|a\s+[eé]t[eé]\s+(?:t[eé]l[eé]charg[eé]|chang[eé]|mis\s+[aà]\s+jour|d[eé]fini))\b",
+    re.I,
+)
+
+
 def has_fake_action_claim(text: str) -> bool:
-    """Détecte une fausse affirmation d'action exécutée (hors phrases niées ou propositions)."""
+    """Détecte une fausse affirmation d'action exécutée (début ou milieu de phrase)."""
     if not text or _NEGATED_CLAIM.search(text):
         return False
-    return bool(_CLAIM.search(text))
+    return bool(_CLAIM.search(text) or _MID_ACTION_CLAIM.search(text))
 
 
 def has_fake_time_claim(text: str, verified_context: str = "") -> bool:
