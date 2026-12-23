@@ -3,17 +3,17 @@
 [gateway]
 timeout_seconds = 30
 max_concurrent_calls = 6
-order = ["groq"]
+order = ["gemini", "groq_strong", "groq"]
 
 [roles]
-planner = ["groq_strong", "groq"]
-classifier = ["groq_strong", "groq"]
-execution = ["groq_strong", "groq"]
-investigator = ["groq_strong", "groq"]
-repair = ["groq_strong", "groq"]
-language = ["groq_strong", "groq"]
-vision = ["gemini", "groq_strong"]
-browser = ["groq_strong", "groq"]
+planner = ["gemini", "groq_strong", "groq"]
+classifier = ["gemini", "groq_strong", "groq"]
+execution = ["gemini", "groq_strong", "groq"]
+investigator = ["gemini", "groq_strong", "groq"]
+repair = ["gemini", "groq_strong", "groq"]
+language = ["gemini", "groq_strong", "groq"]
+vision = ["gemini", "groq_strong", "groq"]
+browser = ["gemini", "groq_strong", "groq"]
 
 [providers.fake]
 kind = "fake"
@@ -39,5 +39,5 @@ enabled = true
 kind = "openai_compatible"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
 api_key_env = "GEMINI_API_KEY"
-model = ""
-enabled = false
+model = "gemini-3.5-flash-lite"
+enabled = true
