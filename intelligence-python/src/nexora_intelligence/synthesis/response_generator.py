@@ -27,6 +27,25 @@ def strip_latex(text: str) -> str:
         s = re.sub(pat, rep, s)
     return re.sub(r"\s+", " ", s).strip()
 
+# [NEXORA V1.2 CLEAN REPLY]
+_ROBOTIC_SENTENCES_RE = re.compile(
+    r"[^.!?]*(?:aucun autre fichier|aucun chemin de fichier n'a [eé]t[eé]|"
+    r"aucun fichier n'a [eé]t[eé] cr[eé][eé]|aucun [eé]chec ou blocage n'a [eé]t[eé]|"
+    r"la recherche web effectu[eé]e via l'action|statut success)[^.!?]*[.!?]?",
+    re.I,
+)
+_LONG_TRACKING_URL_RE = re.compile(r"\(?https?://(?:news\.google\.com/rss/\S+|\S{85,})\)?")
+
+
+def clean_reply(text: str) -> str:
+    """Nettoie les URLs RSS/tracking et le jargon technique hors des réponses finales."""
+    s = strip_latex(text)
+    s = _LONG_TRACKING_URL_RE.sub("", s)
+    s = _ROBOTIC_SENTENCES_RE.sub("", s)
+    s = re.sub(r"\(\s*\)", "", s)
+    s = re.sub(r"\s+([.,;:!?])", r"\1", s)
+    return re.sub(r"\s+", " ", s).strip()
+
 
 def _format_size(size_bytes: int) -> str:
     if size_bytes < 1024:
@@ -35,6 +54,61 @@ def _format_size(size_bytes: int) -> str:
 
 
 def _format_data_fact(data: dict[str, Any]) -> str | None:
+    # [NEXORA V1.2 FORMATTERS]
+    if "cpu_percent" in data:
+        pct = data.get("cpu_percent")
+        cores = data.get("cpu_cores")
+        load1 = data.get("load_avg_1m")
+        procs = data.get("top_cpu_processes") or []
+        parts = []
+        if pct is not None:
+            parts.append(f"CPU utilisé à {pct} %")
+        if cores:
+            parts.append(f"{cores} cœurs")
+        if load1 is not None:
+            parts.append(f"charge {load1}")
+        head = " (".join([parts[0], ", ".join(parts[1:])]) + ")" if len(parts) > 1 else (parts[0] if parts else "CPU mesuré")
+        if procs:
+            top_txt = ", ".join(f"{pr.get('name')} ({pr.get('cpu_pct')} %)" for pr in procs[:3])
+            return f"{head}. Plus actifs : {top_txt}."
+        return f"{head}."
+    if "app_names" in data and isinstance(data["app_names"], list):
+        names = [str(n) for n in data["app_names"]]
+        total = int(data.get("total_count") or len(names))
+        if not names:
+            return "Aucune application correspondante trouvée."
+        sample = ", ".join(names[:35])
+        more = f" (+{total - 35} autres)" if total > 35 else ""
+        return f"{total} application(s) installée(s) : {sample}{more}."
+    # [NEXORA V1.1 SYNTHESIS]
+    if "installed" in data and "app" in data:
+        app_name = str(data.get("display_name") or data.get("app"))
+        if not data.get("installed"):
+            sugs = data.get("install_suggestions") or []
+            sug_txt = " Commandes possibles : " + " | ".join(str(x) for x in sugs[:3]) + "." if sugs else ""
+            return f"L'application « {app_name} » n'est pas installée sur ce PC.{sug_txt} Veux-tu que je l'installe ?"
+        if data.get("launched"):
+            src = data.get("source") or "système"
+            return f"Application « {app_name} » lancée en arrière-plan ({src}, terminal libre)."
+        src = data.get("source") or "système"
+        return f"L'application « {app_name} » est installée ({src})."
+    if "selected_count" in data and "candidate_count" in data:
+        sc = int(data.get("selected_count") or 0)
+        cc = int(data.get("candidate_count") or 0)
+        crit = data.get("criteria") or "critère"
+        if sc == 0:
+            return f"Aucun fichier retenu sur {cc} analysé(s) pour « {crit} »."
+        sample = ", ".join(str(x.get("name") or x.get("path")) for x in (data.get("items") or [])[:8])
+        more = "…" if sc > 8 else ""
+        return f"{sc}/{cc} fichier(s) sélectionné(s) pour « {crit} » : {sample}{more}."
+    if "results" in data and isinstance(data["results"], list) and data["results"] and data["results"][0].get("video_id"):
+        top = "; ".join(
+            f"{r.get('title', 'Sans titre')}"
+            + (f" ({r.get('channel')})" if r.get("channel") else "")
+            + f" -> {r.get('url', '')}"
+            for r in data["results"][:3]
+        )
+        return f"Vidéos YouTube trouvées ({len(data['results'])}) : {top}."
     if "items" in data and isinstance(data["items"], list):
         cnt = len(data["items"])
         if cnt == 0:
@@ -67,6 +141,24 @@ def _format_data_fact(data: dict[str, Any]) -> str | None:
         return f"Fichier lu ({data['path']}) : « {snippet} »."
     if "path" in data and "size_bytes" in data:
         return f"Fichier vérifié : {data['path']} ({_format_size(int(data['size_bytes']))})."
+    if "restored_paths" in data and isinstance(data["restored_paths"], list):
+        cnt = len(data["restored_paths"])
+        skipped = int(data.get("skipped_existing") or 0)
+        if cnt == 0:
+            return f"Aucun fichier restauré depuis la corbeille ({skipped} déjà présent(s))."
+        sample = ", ".join(str(x).rsplit("/", 1)[-1] for x in data["restored_paths"][:8])
+        extra = f" ({skipped} ignoré(s) car déjà existants)" if skipped else ""
+        return f"{cnt} fichier(s) restauré(s) depuis la corbeille{extra} : {sample}" + ("…" if cnt > 8 else "") + "."
+    if "moved_paths" in data and isinstance(data["moved_paths"], list):
+        cnt = len(data["moved_paths"])
+        dst = data.get("dst_dir") or "le dossier"
+        if cnt == 0:
+            return f"Aucun nouveau fichier à déplacer (déjà regroupés dans {dst})."
+        sample = ", ".join(str(x).rsplit("/", 1)[-1] for x in data["moved_paths"][:8])
+        return f"{cnt} fichier(s) déplacé(s) dans {dst} : {sample}" + ("…" if cnt > 8 else "") + "."
+    if "trashed_paths" in data and isinstance(data["trashed_paths"], list):
+        names = ", ".join(data["trashed_paths"][:8])
+        return f"{len(data['trashed_paths'])} fichier(s) déplacé(s) vers la corbeille : {names}" + ("…" if len(data["trashed_paths"]) > 8 else "") + "."
     if "volume" in data:
         actual = data.get("actual_volume")
         tool = data.get("tool") or "audio"
@@ -78,13 +170,19 @@ def _format_data_fact(data: dict[str, Any]) -> str | None:
         return f"Application lancée : {data['app']}."
     if "path" in data and "uri" in data:
         return f"Fond d'écran mis à jour et vérifié : {data['path']}."
+    # [NEXORA V1.3 STDOUT]
     if "command" in data and "returncode" in data:
         cmd = data["command"]
         rc = data["returncode"]
         out = str(data.get("stdout") or "").strip()
-        if out and len(out) <= 240:
-            return f"Commande exécutée ({cmd}, code {rc}) : {out}."
-        return f"Commande exécutée avec succès : {cmd} (code {rc})."
+        err = str(data.get("stderr") or "").strip()
+        if out:
+            lines = [ln.rstrip() for ln in out.splitlines() if ln.strip()]
+            preview = "\n".join(lines[:25])[:1600]
+            return f"Résultat de {cmd} :\n{preview}"
+        if err and rc != 0:
+            return f"Échec de {cmd} (code {rc}) : {err[:400]}"
+        return f"Commande exécutée : {cmd} (code {rc})."
     if "rows" in data and "columns" in data:
         return f"CSV analysé ({data['rows']} lignes, colonnes : {', '.join(data['columns'])})."
     return None
@@ -120,12 +218,23 @@ def _format_task_fact(t: dict[str, Any]) -> str:
     return f"Tâche « {t.get('objective')} » terminée ({st})."
 
 
+def _has_rich_output(d: Any) -> bool:
+    if not isinstance(d, dict):
+        return False
+    if "results" in d or "answer_sources" in d:
+        return True
+    out = d.get("stdout")
+    if isinstance(out, str) and len(out.strip()) > 120:
+        return True
+    return False
+
+
 def report_needs_llm(report: dict[str, Any]) -> bool:
     for t in report.get("tasks") or []:
-        if isinstance(t.get("result"), dict) and "results" in t["result"]:
+        if isinstance(t.get("result"), dict) and _has_rich_output(t["result"]):
             return True
         for s in t.get("subtasks") or []:
-            if isinstance(s.get("data"), dict) and "results" in s["data"]:
+            if isinstance(s.get("data"), dict) and _has_rich_output(s["data"]):
                 return True
     return False
 
@@ -150,6 +259,6 @@ def synthesize_report(prompt: str, report: dict[str, Any], llm: Any | None = Non
                 temperature=0.2,
             )
         )
-        return strip_latex(resp.text)
+        return clean_reply(resp.text)
     except Exception:
         return " ".join(direct_lines)
