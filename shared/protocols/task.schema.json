@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NexoraExecutionPlan",
+  "type": "object",
+  "required": ["request_id", "original_prompt", "tasks"],
+  "properties": {
+    "request_id": { "type": "string" },
+    "original_prompt": { "type": "string" },
+    "mode": { "type": "string", "enum": ["plan", "chat"] },
+    "direct_reply": { "type": ["string", "null"] },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "objective", "subtasks"],
+        "properties": {
+          "id": { "type": "string" },
+          "objective": { "type": "string" },
+          "execution_mode": { "type": "string", "enum": ["sequential", "parallel"] },
+          "depends_on": { "type": "array", "items": { "type": "string" } },
+          "subtasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "action", "instruction"],
+              "properties": {
+                "id": { "type": "string" },
+                "action": { "type": "string" },
+                "instruction": { "type": "string" },
+                "depends_on": { "type": "array", "items": { "type": "string" } },
+                "input": { "type": "object" },
+                "output": { "type": ["string", "null"] },
+                "tool_requirements": { "type": "array", "items": { "type": "string" } },
+                "condition": { "type": ["string", "null"] },
+                "verification": { "type": ["string", "null"] },
+                "retry_policy": {
+                  "type": "object",
+                  "properties": {
+                    "max_retries": { "type": "integer", "minimum": 0, "maximum": 5 },
+                    "backoff_ms": { "type": "integer", "minimum": 0, "maximum": 10000 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
