@@ -1,0 +1,10 @@
+[app]
+name = "NEXORA"
+version = "1.0.0"
+language = "fr"
+mode = "safe"
+
+[paths]
+database = "storage/database/nexora.db"
+logs = "logs/nexora.log"
+downloads_subdir = "Téléchargements"

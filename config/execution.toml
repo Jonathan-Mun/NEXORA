@@ -1,0 +1,15 @@
+[scheduler]
+max_concurrent = 4
+default_timeout_secs = 30
+python_call_timeout_secs = 60
+max_retries = 2
+allow_replan = true
+
+[security]
+require_confirmation_for = [
+  "system.write_file",
+  "system.delete_file",
+  "system.install_package",
+  "system.run_sudo",
+  "development.git_commit"
+]

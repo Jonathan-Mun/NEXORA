@@ -1,0 +1,8 @@
+[tools]
+system = true
+browser = true
+documents = true
+media = true
+development = true
+data = true
+vision_cpp = false
