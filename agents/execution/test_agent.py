@@ -85,6 +85,10 @@ def test_guard_blocks_dangerous_and_confirms_sudo():
     assert conf.status == "success"
     assert conf.claimed_by_agent["requires_confirmation"] is True
 
+    wrong_agent = mod.run(AgentRequest("R10B", "T10B", json.dumps({"action": "open_url", "params": {"url": "javascript:alert(1)"}})))
+    assert wrong_agent.status == "blocked"
+    assert "open_url" in (wrong_agent.error or "")
+
 
 def test_engine_callback_used_for_safe_command():
     mod = ExecutionModule()

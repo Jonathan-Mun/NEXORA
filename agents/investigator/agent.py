@@ -54,10 +54,24 @@ class InvestigatorModule:
                         verified_by_system=True,
                         objective_reached=False,
                     )
-                if engine is None and ("/home/" in final_str or "/users/" in final_str):
-                    final = (
-                        "Mode simulation : aucune commande n'a été exécutée sur le PC, "
-                        "donc aucun fichier ni résultat réel ne peut être listé."
+                if engine is None:
+                    return AgentResponse(
+                        request_id=req.request_id,
+                        task_id=req.task_id,
+                        agent=self.name,
+                        status="success",
+                        claimed_by_agent={
+                            **plan,
+                            "simulated": True,
+                            "final": (
+                                "Mode simulation : aucune commande n'a été exécutée sur le PC, "
+                                "aucun diagnostic ni résultat réel ne peut donc être confirmé."
+                            ),
+                            "model_draft": final_str[:600],
+                            "source": "model_simulated",
+                        },
+                        verified_by_system=True,
+                        objective_reached=False,
                     )
                 return AgentResponse(
                     request_id=req.request_id,
@@ -66,7 +80,7 @@ class InvestigatorModule:
                     status="success",
                     claimed_by_agent={**plan, "final": final, "source": "model"},
                     verified_by_system=True,
-                    objective_reached=engine is not None,
+                    objective_reached=True,
                 )
             except Exception as exc:
                 return AgentResponse(

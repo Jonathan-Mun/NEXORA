@@ -53,14 +53,18 @@ def build_diagnostic_plan(goal: str) -> dict[str, Any]:
         }
 
     steps: list[dict[str, Any]] = []
-    matched_label = "Inspection générale du système"
+    matched_labels: list[str] = []
+    seen_cmds: set[str] = set()
     for keywords, label, commands in _DIAG_RULES:
         if any(kw in n for kw in keywords):
-            matched_label = label
+            matched_labels.append(label)
             for cmd in commands:
-                if is_safe_readonly_command(cmd) and len(steps) < MAX_STEPS:
+                if cmd not in seen_cmds and is_safe_readonly_command(cmd) and len(steps) < MAX_STEPS:
+                    seen_cmds.add(cmd)
                     steps.append({"step": len(steps) + 1, "command": cmd, "read_only": True})
+        if len(steps) >= MAX_STEPS:
             break
+    matched_label = " + ".join(matched_labels) if matched_labels else "Inspection générale du système"
 
     if not steps:
         # Repli lecture seule générique et sûr (sans invention ni $(...))

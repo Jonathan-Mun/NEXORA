@@ -36,6 +36,11 @@ def test_diagnostic_disk_ram_network_services():
     wifi = mod.run(AgentRequest("I3B", "T3B", "Vérifier pourquoi le Wi-Fi se déconnecte"))
     assert any("ip -brief addr" in s["command"] for s in wifi.claimed_by_agent["steps"])
 
+    combo = mod.run(AgentRequest("I3C", "T3C", "Vérifier le Wi-Fi puis trouver les fichiers .mp4"))
+    cmds = [s["command"] for s in combo.claimed_by_agent["steps"]]
+    assert any("ip -brief addr" in c for c in cmds)
+    assert any(".mp4" in c for c in cmds)
+
     svc = mod.run(AgentRequest("I4", "T4", "quels services systemd sont en échec ?"))
     assert "systemctl --failed --no-pager" in svc.claimed_by_agent["command"]
 

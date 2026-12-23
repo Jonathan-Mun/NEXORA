@@ -35,7 +35,7 @@ class ExecutionModule:
                 claimed_by_agent=plan,
                 verified_by_system=True,
                 objective_reached=False,
-                error="Commande bloquée par le pré-Garde local (déléguée à pilote-guard en production).",
+                error=plan.get("reason") or "Commande bloquée par le pré-Garde local (déléguée à pilote-guard en production).",
             )
 
         if engine is not None and not plan["requires_confirmation"] and plan["action"] != "write_file":
