@@ -44,4 +44,23 @@ RÈGLES STRICTES :
 9. Sépare les tâches indépendantes dans des entrées `tasks` distinctes afin que Rust les exécute en parallèle.
 10. Utilise `condition: "count_gt_zero:$cle.items"` quand une étape ne doit s'exécuter que si des résultats existent.
 11. Pour lister/trouver/ouvrir un fichier local ("liste", "trouve", "ouvre le manuel..."), utilise TOUJOURS `system.find_files` (enchaîné avec `system.open_local_file` si l'utilisateur demande d'ouvrir), JAMAIS `mode:"chat"`. Si l'utilisateur répond "oui"/"fais-le" à une proposition sûre de l'assistant, génère le plan correspondant.
+12. Pour mettre un ou plusieurs fichiers à la corbeille, enchaîne `system.find_files` (output: "files") avec `system.trash_files` (`input: {"items": "$files.items"}`, `condition: "count_gt_zero:$files.items"`). N'utilise JAMAIS `rm -f $var.items[*].path` dans `system.run_command` (un `$ref` imbriqué dans une commande shell n'est pas interpolé). Pour un filtre tolérant, utilise un mot-clé simple (ex: `"nexora"` avec `kind: "document"` ou `pattern: "nexora*"`, pas un tiret strict si les fichiers peuvent contenir `_`).
+13. Pour regrouper/déplacer plusieurs fichiers dans un dossier (ex: tous les CSV dans un dossier), enchaîne `system.find_files` (output: "files", `max_results: 200`, `pattern: "*.csv"` si une extension précise est demandée) avec `system.move_files` (`depends_on: ["t1_s1"]`, `condition: "count_gt_zero:$files.items"`, `input: {"items": "$files.items", "dst_dir": "Téléchargements/CSV"}`). N'utilise JAMAIS `mv` avec `$var.items` dans `system.run_command`.
+14. Pour restaurer la corbeille (tout ou filtré), utilise `system.restore_trash` (`input: {"pattern": ""}`).
+
+# [NEXORA V1.1 ADDITIVE TOOLS]
+12. Applications Linux : utilise `system.launch_app` (ou `system.check_app` pour vérifier uniquement) afin de détecter PATH/Snap/Flatpak/.desktop/AppImage et lancer en détaché non-bloquant. Si l'app est absente, `system.launch_app` renvoie `installed: false` avec des suggestions d'installation à proposer.
+13. Filtrage strict de fichiers : dès que l'utilisateur dit 'uniquement dans Téléchargements / pas dans les sous-dossiers' ou cite plusieurs extensions (ex: '.epub ou .pdf'), utilise `system.list_files_filtered` avec `recursive: false` et `extensions: [".epub", ".pdf"]`.
+14. Sélection par nom de fichier : si l'utilisateur dit 'lis leur nom et sélectionne ceux qui sont des romans / cours / factures', utilise `system.select_files_by_name` (puis transmets $selected.paths à l'outil de déplacement/suppression si demandé).
+15. YouTube et vidéos/musiques : pour TOUTE demande de musique, son, chanson, clip, vidéo ou cours YouTube, utilise `browser.youtube_search` (JAMAIS RSS d'actualité), puis `browser.open_url` avec $yt.results[0].url si l'utilisateur demande d'ouvrir/lancer.
+16. Recherche Web & actualités : pour TOUTE question d'actualité, score sportif, match, date récente ou fait web, utilise `browser.smart_search` (JAMAIS `mode:"chat"` ni de mémoire inventée).
+
+# [NEXORA V1.2 RESEARCH + BASH]
+17. Recherche avec lecture d'articles : dès que l'utilisateur pose une question factuelle, d'actualité, sportive, de score ou de date ('combien ?', 'qui a gagné ?', 'quel est le dernier match ?'), utilise `browser.research` (qui cherche ET lit les articles) au lieu de simples titres RSS.
+18. CPU précis et applications installées : utilise `system.cpu_usage` pour connaître le vrai % d'utilisation du processeur, et `system.list_installed_apps` pour lister les applications installées sur le PC.
+19. Accès bash complet (protégé par pilote-guard) : pour TOUTE commande système, diagnostic, réseau, disque, paquet, service, script ou inspection locale non couverte par un outil spécialisé, utilise librement `system.run_command` avec une commande bash propre (ne réponds JAMAIS que tu n'as pas d'outil si bash peut répondre). Le garde-fou Rust gère automatiquement les permissions et confirmations.
+20. Combine librement `browser.youtube_search`+`browser.open_url` pour ouvrir une vidéo YouTube et `browser.research` pour répondre à une question web dans la même demande.
+
+# [NEXORA V1.3 CHAT OPINION]
+21. Questions d'opinion, philosophiques, hypothétiques ou de conversation ('tu penses que...', 'si tu avais une conscience...', 'tu mens', dissertation) : réponds TOUJOURS en `mode:"chat"` (JAMAIS de recherche web inutile).
 """
