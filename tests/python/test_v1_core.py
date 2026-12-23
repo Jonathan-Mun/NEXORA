@@ -286,6 +286,101 @@ def test_synthesis_shows_read_content_and_verified_volume() -> None:
     assert "Bonjour NEXORA" in txt
 
 
+def test_find_files_pattern_size_trash_and_reject_unresolved_ref() -> None:
+    from nexora_intelligence.tools.system import filesystem, terminal
+
+    home_sub = Path.home() / ".nexora_trash_test_tmp"
+    home_sub.mkdir(exist_ok=True)
+    small = home_sub / "nexora_note_test.txt"
+    big = home_sub / "nexora_big_test.txt"
+    try:
+        small.write_bytes(b"hello")
+        big.write_bytes(b"x" * 4096)
+
+        found = terminal.find_files({"kind": "document", "directory": str(home_sub), "pattern": "nexora txt", "max_size_kb": 1})
+        assert found["ok"] and found["data"]["count"] == 1
+        assert found["data"]["items"][0]["name"] == "nexora_note_test.txt"
+
+        bad_cmd = terminal.run_command({"command": "rm -f $files_to_delete.items[0].path"})
+        assert bad_cmd["ok"] is False and "non résolue" in bad_cmd["error"]
+
+        dry = filesystem.trash_files({"items": found["data"]["items"]}, dry_run=True)
+        assert dry["ok"] and dry["data"]["count"] == 1 and small.exists()
+
+        res = filesystem.trash_files({"items": found["data"]["items"]}, dry_run=False)
+        assert res["ok"] and res["verified"] and not small.exists()
+        assert "corbeille" in synthesize_report("trash", {"status": "success", "tasks": [{"id": "t1", "objective": "Trash", "status": "success", "result": res["data"]}]})
+    finally:
+        for f in home_sub.glob("*"):
+            f.unlink(missing_ok=True)
+        if home_sub.exists():
+            home_sub.rmdir()
+        for t in (Path.home() / ".local/share/Trash/files").glob("nexora_note_test*"):
+            t.unlink(missing_ok=True)
+        for t in (Path.home() / ".local/share/Trash/info").glob("nexora_note_test*"):
+            t.unlink(missing_ok=True)
+
+
+def test_move_files_creates_dir_handles_duplicates_and_skips_already_inside() -> None:
+    import shutil
+    from nexora_intelligence.tools.system import filesystem
+
+    home_sub = Path.home() / ".nexora_move_test_tmp"
+    sub_a = home_sub / "a"
+    sub_b = home_sub / "b"
+    dst = home_sub / "CSV"
+    sub_a.mkdir(parents=True, exist_ok=True)
+    sub_b.mkdir(parents=True, exist_ok=True)
+    dst.mkdir(parents=True, exist_ok=True)
+    try:
+        f1 = sub_a / "data.csv"
+        f2 = sub_b / "data.csv"
+        f3 = dst / "already.csv"
+        f1.write_text("x\n1\n", encoding="utf-8")
+        f2.write_text("x\n2\n", encoding="utf-8")
+        f3.write_text("x\n3\n", encoding="utf-8")
+
+        res = filesystem.move_files({
+            "items": [{"path": str(f1)}, {"path": str(f2)}, {"path": str(f3)}],
+            "dst_dir": str(dst),
+        })
+        assert res["ok"] and res["verified"]
+        assert res["data"]["count"] == 2
+        assert res["data"]["skipped_already"] == 1
+        assert (dst / "data.csv").is_file()
+        assert (dst / "data_1.csv").is_file()
+        assert (dst / "already.csv").is_file()
+        assert not f1.exists() and not f2.exists()
+        assert "déplacé(s)" in synthesize_report("move", {"status": "success", "tasks": [{"id": "t1", "objective": "Move", "status": "success", "result": res["data"]}]})
+    finally:
+        if home_sub.exists():
+            shutil.rmtree(home_sub, ignore_errors=True)
+
+
+def test_restore_trash_roundtrip() -> None:
+    import shutil
+    from nexora_intelligence.tools.system import filesystem
+
+    home_sub = Path.home() / ".nexora_restore_test_tmp"
+    home_sub.mkdir(exist_ok=True)
+    f = home_sub / "restore_me_unique.txt"
+    try:
+        f.write_text("contenu sauve", encoding="utf-8")
+        tr = filesystem.trash_files({"items": [{"path": str(f)}]})
+        assert tr["ok"] and not f.exists()
+        rs = filesystem.restore_trash({"pattern": "restore_me_unique"})
+        assert rs["ok"] and rs["verified"] and f.is_file()
+        assert f.read_text(encoding="utf-8") == "contenu sauve"
+        assert "restauré(s)" in synthesize_report("restore", {"status": "success", "tasks": [{"id": "t1", "objective": "Restore", "status": "success", "result": rs["data"]}]})
+    finally:
+        if home_sub.exists():
+            shutil.rmtree(home_sub, ignore_errors=True)
+        for t in (Path.home() / ".local/share/Trash/files").glob("restore_me_unique*"):
+            t.unlink(missing_ok=True)
+        for t in (Path.home() / ".local/share/Trash/info").glob("restore_me_unique*"):
+            t.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
