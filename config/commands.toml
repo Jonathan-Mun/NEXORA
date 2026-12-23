@@ -51,6 +51,11 @@ args = ["trash", "--", "{path}"]
 [commands.move_to_trash.params.path]
 type = "home_path"
 
+[commands.empty_trash]
+level = "confirmation"
+program = "gio"
+args = ["trash", "--empty"]
+
 # Applications que Pilote peut ouvrir (alias -> programme). Vérifier avec: which <programme>
 [apps]
 firefox = "firefox"

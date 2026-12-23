@@ -3,6 +3,44 @@
 
 use crate::{expand_home, inside_home, Decision, Resolved, SECRETS};
 use serde_json::Value;
+use std::path::{Component, Path, PathBuf};
+
+/// Résout le chemin (ou son plus proche ancêtre existant) pour bloquer les évasions par lien symbolique.
+fn canonical_inside_home(path: &str) -> bool {
+    if !inside_home(path) {
+        return false;
+    }
+    let Ok(home_raw) = std::env::var("HOME") else { return false };
+    let home_c = std::fs::canonicalize(&home_raw).unwrap_or_else(|_| PathBuf::from(&home_raw));
+    let p = Path::new(path);
+    let full = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(c) => c.join(p),
+            Err(_) => return false,
+        }
+    };
+    let mut cur = full.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !cur.exists() {
+        match (cur.file_name(), cur.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return false,
+        }
+    }
+    let Ok(mut resolved) = std::fs::canonicalize(cur) else { return false };
+    for name in tail.into_iter().rev() {
+        resolved.push(name);
+    }
+    if resolved.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    resolved.starts_with(&home_c) && resolved != home_c
+}
 
 /// Lectures de diagnostic supplémentaires (aucune modification possible avec ces formes).
 pub fn extra_read_only(prog: &str, args: &[String]) -> bool {
@@ -76,8 +114,8 @@ pub fn write_file(params: &Value) -> Decision {
     if let Some(s) = SECRETS.iter().find(|s| low.contains(**s)) {
         return Decision::Block(format!("accès interdit: {s}"));
     }
-    if !inside_home(&full) {
-        return Decision::Block("write_file: écriture autorisée seulement dans le dossier personnel".into());
+    if !canonical_inside_home(&full) {
+        return Decision::Block("write_file: écriture autorisée seulement dans le dossier personnel (liens symboliques refusés)".into());
     }
     if full.split('/').any(|c| c.starts_with('.') && c.len() > 1 && c != "..") {
         return Decision::Block("write_file: dossiers et fichiers cachés interdits".into());
@@ -310,8 +348,8 @@ fn writable_path(p: &str) -> Result<(), String> {
     if let Some(s) = SECRETS.iter().find(|s| low.contains(**s)) {
         return Err(format!("accès interdit: {s}"));
     }
-    if !inside_home(p) {
-        return Err(format!("écriture autorisée seulement dans le dossier personnel: {p}"));
+    if !canonical_inside_home(p) {
+        return Err(format!("écriture autorisée seulement dans le dossier personnel (liens symboliques refusés): {p}"));
     }
     if p.split('/').any(|c| c.starts_with('.') && c.len() > 1 && c != "..") {
         return Err("fichiers et dossiers cachés interdits en écriture".into());
@@ -372,27 +410,76 @@ pub fn free_command(command: &str) -> Decision {
         return Decision::Block("commande vide".into());
     }
     stages.push(cur);
+    // Commande unique sans opérateur ni redirection : pas de shell.
     if stages.len() == 1 && stages[0].redirs.is_empty() {
-        return crate::evaluate_argv(stages.remove(0).words);
+        let mut words = stages.remove(0).words;
+        let mut prog_idx = 0usize;
+        let mut prog_name = words[0].rsplit('/').next().unwrap_or(&words[0]).to_lowercase();
+        if prog_name == "sudo" && words.len() > 1 {
+            prog_idx = 1;
+            prog_name = words[1].rsplit('/').next().unwrap_or(&words[1]).to_lowercase();
+        }
+        // Empêche les faux succès silencieux type « rm -rf ~/.local/share/Trash/* » sans shell.
+        if matches!(prog_name.as_str(), "rm" | "rmdir" | "unlink" | "shred")
+            && words[prog_idx + 1..].iter().any(|w| w.starts_with("~/") || w.contains('*') || w.contains('?'))
+        {
+            return Decision::Block(
+                "chemin avec ~ ou joker (*) non résolu sans shell : utilise empty_trash pour la corbeille ou un chemin complet sans joker".into(),
+            );
+        }
+        // Vérifie les secrets avant expansion ~/.
+        let raw_check = crate::evaluate_argv(words.clone());
+        if let Decision::Block(why) = raw_check {
+            return Decision::Block(why);
+        }
+        if let Ok(h) = std::env::var("HOME") {
+            let h = h.trim_end_matches('/');
+            for w in &mut words[1..] {
+                if let Some(rest) = w.strip_prefix("~/") {
+                    *w = format!("{h}/{rest}");
+                }
+            }
+        }
+        return crate::evaluate_argv(words);
     }
     if stages.len() > 6 {
         return Decision::Block("enchaînement trop long (6 étapes au plus)".into());
     }
     let mut confirm_why: Option<String> = None;
     let mut script: Vec<String> = Vec::new();
+    let mut sudo_count: usize = 0;
     for (idx, st) in stages.iter().enumerate() {
+        let prev_sep = if idx > 0 { seps.get(idx - 1).map(String::as_str) } else { None };
+        let next_sep = seps.get(idx).map(String::as_str);
+        let touches_pipe = matches!(prev_sep, Some("|")) || matches!(next_sep, Some("|"));
+        let mut stage_words = st.words.clone();
+        let mut stage_is_sudo = false;
         match crate::evaluate_argv(st.words.clone()) {
             Decision::Block(why) => return Decision::Block(why),
             Decision::Confirm(r, why) => {
                 if r.program == "sudo" {
-                    return Decision::Block("sudo ne peut pas être combiné avec un enchaînement ou une redirection".into());
+                    if touches_pipe || !st.redirs.is_empty() {
+                        return Decision::Block("sudo ne peut pas être combiné avec un pipe (|) ou une redirection".into());
+                    }
+                    stage_is_sudo = true;
+                    sudo_count += 1;
+                    let mut rebuilt = vec!["sudo".to_string(), "-A".to_string(), "--".to_string()];
+                    rebuilt.extend(r.args);
+                    stage_words = rebuilt;
+                    confirm_why.get_or_insert(why);
+                } else {
+                    confirm_why.get_or_insert(why);
                 }
-                confirm_why.get_or_insert(why);
             }
             Decision::Allow(_) => {}
         }
+        if stage_is_sudo && sudo_count >= 2 {
+            confirm_why = Some(format!(
+                "droits administrateur ({sudo_count} commandes sudo enchaînées) : confirmation, puis mot de passe saisi dans une fenêtre du système"
+            ));
+        }
         let mut part: Vec<String> = Vec::new();
-        for w in &st.words {
+        for w in &stage_words {
             match shlex::try_quote(w) {
                 Ok(q) => part.push(q.into_owned()),
                 Err(_) => return Decision::Block("argument invalide".into()),

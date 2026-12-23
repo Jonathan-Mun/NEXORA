@@ -254,11 +254,22 @@ impl Engine {
     // ---------- Exécution ----------
     /// Programme + arguments séparés. Pas de shell, environnement minimal.
     /// sudo : délai de 30 min, mot de passe saisi dans une fenêtre du système, sortie diffusée en direct.
+    fn kill_group(child: &mut std::process::Child) {
+        let pid = child.id();
+        let _ = Command::new("kill").args(["-9", "--", &format!("-{pid}")]).status();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     fn run(&self, id: &str, program: &str, args: &[String]) -> Value {
         let start = Instant::now();
-        let sudo = program == "sudo";
+        let direct_sudo = program == "sudo";
+        let chained_sudo = program == "/bin/sh"
+            && args.first().map(String::as_str) == Some("-c")
+            && args.get(1).is_some_and(|s| s.contains("sudo -A --") || s.contains("sudo '-A'"));
+        let sudo = direct_sudo || chained_sudo;
         let mut real_args: Vec<String> = Vec::new();
-        if sudo {
+        if direct_sudo {
             real_args.push("-A".to_string());
             real_args.push("--".to_string());
         }
@@ -269,7 +280,8 @@ impl Engine {
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .process_group(0);
         for key in ["PATH", "HOME", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
                     "DBUS_SESSION_BUS_ADDRESS", "LANG"] {
             if let Ok(v) = std::env::var(key) {
@@ -302,14 +314,12 @@ impl Engine {
                 }
                 Ok(None) => {
                     if self.estop.load(Ordering::SeqCst) || lock(&self.cancelled).contains(id) {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        Self::kill_group(&mut child);
                         return json!({"executed": true, "cancelled": true,
                                       "duration_ms": start.elapsed().as_millis() as u64});
                     }
                     if start.elapsed() > limit {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        Self::kill_group(&mut child);
                         return json!({"executed": true, "timeout": true,
                                       "duration_ms": start.elapsed().as_millis() as u64});
                     }

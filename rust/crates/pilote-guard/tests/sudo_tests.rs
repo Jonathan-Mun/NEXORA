@@ -31,7 +31,20 @@ fn run(cmd: &str) -> Decision {
               "sudo sudo ls", "sudo visudo", "sudo passwd", "sudo usermod -aG sudo x", "sudo rm -rf /", "sudo rm -rf ~",
               "sudo chmod -R 777 /", "sudo mv /etc /tmp/x", "sudo python3 -c 1", "sudo env bash", "sudo vim /etc/hosts",
               "sudo cat /etc/shadow", "sudo cat ~/.ssh/id_rsa", "sudo ls | grep a", "sudo cp x /etc/passwd",
-              "sudo dd if=/dev/zero of=/dev/sda"] {
+              "sudo dd if=/dev/zero of=/dev/sda",
+              "sudo rm -rf / && sudo ls", "sudo bash && sudo ls", "sudo apt update > /tmp/log"] {
         assert!(matches!(run(c), Decision::Block(_)), "{c} devrait être bloqué");
+    }
+}
+
+#[test] fn sudo_enchainement_multi_autorise_avec_confirmation() {
+    match run("sudo apt update && sudo apt upgrade -y") {
+        Decision::Confirm(r, why) => {
+            assert_eq!(r.program, "/bin/sh");
+            assert_eq!(r.args[0], "-c");
+            assert!(r.args[1].contains("sudo -A -- apt update && sudo -A -- apt upgrade -y"), "{}", r.args[1]);
+            assert!(why.contains("sudo") && why.contains("mot de passe"), "{why}");
+        }
+        d => panic!("attendu Confirm multi-sudo, obtenu {d:?}"),
     }
 }
