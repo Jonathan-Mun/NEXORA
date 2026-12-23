@@ -47,6 +47,55 @@ _COMPLETE_EMAIL = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.I)
 _DOMAIN_RE = re.compile(r"\b([a-zA-Z0-9-]+\.(?:com|org|net|fr|be|cd|io|dev|edu|gov)(?:/[^\s\"'<>]*)?)\b", re.I)
 
+KNOWN_SITES = {
+    "chess": "https://www.chess.com",
+    "youtube": "https://www.youtube.com",
+    "gmail": "https://mail.google.com",
+    "google": "https://www.google.com",
+    "github": "https://github.com",
+    "wikipedia": "https://fr.wikipedia.org",
+    "wiki": "https://fr.wikipedia.org",
+    "whatsapp": "https://web.whatsapp.com",
+    "reddit": "https://www.reddit.com",
+    "linkedin": "https://www.linkedin.com",
+    "netflix": "https://www.netflix.com",
+    "spotify": "https://open.spotify.com",
+    "discord": "https://discord.com/app",
+}
+
+ACCOUNT_ROUTES = {
+    "chess.com": {
+        "logout": ["https://www.chess.com/logout"],
+        "login": ["https://www.chess.com/login_and_go"],
+        "switch": ["https://www.chess.com/logout", "https://www.chess.com/login_and_go"],
+    },
+    "google.com": {
+        "logout": ["https://accounts.google.com/Logout"],
+        "login": ["https://accounts.google.com/AccountChooser"],
+        "switch": ["https://accounts.google.com/AccountChooser"],
+    },
+    "mail.google.com": {
+        "logout": ["https://accounts.google.com/Logout"],
+        "login": ["https://accounts.google.com/AccountChooser?service=mail"],
+        "switch": ["https://accounts.google.com/AccountChooser?service=mail"],
+    },
+    "youtube.com": {
+        "logout": ["https://accounts.google.com/Logout"],
+        "login": ["https://accounts.google.com/AccountChooser?service=youtube"],
+        "switch": ["https://accounts.google.com/AccountChooser?service=youtube"],
+    },
+    "github.com": {
+        "logout": ["https://github.com/logout"],
+        "login": ["https://github.com/login"],
+        "switch": ["https://github.com/logout", "https://github.com/login"],
+    },
+    "linkedin.com": {
+        "logout": ["https://www.linkedin.com/m/logout/"],
+        "login": ["https://www.linkedin.com/login"],
+        "switch": ["https://www.linkedin.com/m/logout/", "https://www.linkedin.com/login"],
+    },
+}
+
 
 def _norm(text: str) -> str:
     s = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii").lower()
@@ -106,7 +155,7 @@ def parse_browser_input(text: str, context: dict[str, Any] | None = None) -> tup
             browser = "google-chrome" if name == "chrome" else name
             break
 
-    # Détection URL explicite ou nom de domaine simple
+    # Détection URL explicite, nom de domaine ou site connu
     url = None
     m_url = _URL_RE.search(raw)
     if m_url:
@@ -115,9 +164,19 @@ def parse_browser_input(text: str, context: dict[str, Any] | None = None) -> tup
         m_dom = _DOMAIN_RE.search(raw)
         if m_dom and not _COMPLETE_EMAIL.search(raw) and not _INCOMPLETE_EMAIL.search(raw):
             url = f"https://{m_dom.group(1)}"
+        else:
+            for key, known_url in KNOWN_SITES.items():
+                if re.search(rf"\b{re.escape(key)}\b", n):
+                    url = known_url
+                    break
+
+    if not url and isinstance(ctx.get("last_site"), str) and ctx.get("last_site"):
+        url = str(ctx["last_site"])
+    if not browser and isinstance(ctx.get("last_browser"), str) and ctx.get("last_browser"):
+        browser = str(ctx["last_browser"])
 
     # Tâche e-mail / interactive / action sur un site
-    if any(k in n for k in ("mail", "email", "e mail", "connecte", "deconnecte", "reconnecte", "clique", "remplis", "formulaire", "partie", "envoie", "envoi", "achete", "paiement")):
+    if any(k in n for k in ("mail", "email", "e mail", "connecte", "deconnecte", "reconnecte", "compte", "clique", "remplis", "formulaire", "partie", "envoie", "envoi", "achete", "paiement")):
         params: dict[str, Any] = {"goal": raw}
         if url:
             params["site"] = url
@@ -139,20 +198,60 @@ def parse_browser_input(text: str, context: dict[str, Any] | None = None) -> tup
     return "browser_task", {"goal": raw, **({"site": url} if url else {})}
 
 
+def _host_key(site: str | None) -> str:
+    if not site:
+        return ""
+    host = (urlparse(site).netloc or "").lower().removeprefix("www.")
+    for key in ACCOUNT_ROUTES:
+        if host == key or host.endswith("." + key):
+            return key
+    return host
+
+
+def resolve_action_urls(goal: str, site: str | None) -> list[str]:
+    """Résout les URL sûres à ouvrir pour exécuter la partie réelle d'un browser_task."""
+    n = _norm(goal)
+    if any(k in n for k in ("mail", "email", "gmail")):
+        m = _COMPLETE_EMAIL.search(goal)
+        if m:
+            from urllib.parse import quote
+            return [f"https://mail.google.com/mail/?view=cm&fs=1&to={quote(m.group(0))}"]
+        return [site or "https://mail.google.com"]
+
+    host = _host_key(site)
+    routes = ACCOUNT_ROUTES.get(host)
+    if routes:
+        wants_out = any(k in n for k in ("deconnect", "logout", "sign out"))
+        wants_in = any(k in n for k in ("reconnect", "autre compte", "login", "sign in", "changer de compte", "connect"))
+        if wants_out and wants_in:
+            return list(routes["switch"])
+        if wants_out:
+            return list(routes["logout"])
+        if wants_in:
+            return list(routes["login"])
+
+    if "google" in n and any(k in n for k in ("compte", "connect", "deconnect", "reconnect")):
+        if "deconnect" in n and "reconnect" not in n and "autre" not in n:
+            return ["https://accounts.google.com/Logout"]
+        return ["https://accounts.google.com/AccountChooser"]
+
+    return [site] if site else []
+
+
 def _build_steps(goal: str, site: str | None, requires_conf: bool) -> list[dict[str, Any]]:
     n = _norm(goal)
     steps: list[dict[str, Any]] = []
+    action_urls = resolve_action_urls(goal, site)
     if site:
         steps.append({"step": 1, "op": "navigate", "target": site, "requires_confirmation": False})
     if any(k in n for k in ("mail", "email", "gmail")):
         m = _COMPLETE_EMAIL.search(goal)
         recipient = m.group(0) if m else None
-        steps.append({"step": len(steps) + 1, "op": "click", "target": "Nouveau message", "requires_confirmation": False})
-        steps.append({"step": len(steps) + 1, "op": "fill", "target": "À", "value": recipient, "requires_confirmation": False})
-        steps.append({"step": len(steps) + 1, "op": "fill", "target": "Corps du message", "value": "<contenu préparé>", "requires_confirmation": False})
-        steps.append({"step": len(steps) + 1, "op": "await_confirmation", "target": "Envoyer l'e-mail", "requires_confirmation": True})
-    elif any(k in n for k in ("connect", "deconnect", "reconnect", "login", "logout", "mot de passe", "password")):
-        steps.append({"step": len(steps) + 1, "op": "verify_session", "target": site or "page active", "requires_confirmation": False})
+        steps.append({"step": len(steps) + 1, "op": "compose_draft", "target": action_urls[0], "value": recipient, "requires_confirmation": False})
+        steps.append({"step": len(steps) + 1, "op": "await_confirmation", "target": "Vérifier et envoyer l'e-mail manuellement", "requires_confirmation": True})
+    elif any(k in n for k in ("connect", "deconnect", "reconnect", "login", "logout", "mot de passe", "password", "autre compte")):
+        for u in action_urls:
+            steps.append({"step": len(steps) + 1, "op": "open_account_page", "target": u, "requires_confirmation": True})
         steps.append({"step": len(steps) + 1, "op": "await_confirmation", "target": "Action sur compte personnel (mot de passe saisi uniquement par l'utilisateur)", "requires_confirmation": True})
     else:
         steps.append({"step": len(steps) + 1, "op": "inspect_dom", "target": site or "page active", "requires_confirmation": False})
@@ -237,20 +336,34 @@ def plan_browser_action(action: str | None, params: dict[str, Any], original_tex
             }
         }
 
-    site = p.get("site")
+    site = p.get("site") or p.get("url")
     if isinstance(site, str) and site.strip():
-        ok, checked_site = validate_url(site)
-        if not ok:
-            return {"blocked": True, "error": f"Site invalide : {checked_site}", "action": action, "params": p}
-        site = checked_site
+        s_raw = site.strip()
+        if s_raw.lower() in KNOWN_SITES:
+            site = KNOWN_SITES[s_raw.lower()]
+        else:
+            ok, checked_site = validate_url(s_raw)
+            if not ok:
+                return {"blocked": True, "error": f"Site invalide : {checked_site}", "action": action, "params": p}
+            site = checked_site
     else:
         site = None
 
+    browser_name = None
+    if p.get("browser"):
+        resolved_b, _ = resolve_browser_binary(str(p.get("browser")))
+        if resolved_b is None:
+            return {"blocked": True, "error": f"Navigateur non autorisé : {p.get('browser')!r}", "action": action, "params": p}
+        browser_name = None if resolved_b == "default" else resolved_b
+
+    action_urls = resolve_action_urls(goal, site)
     sensitive = is_sensitive_goal(goal) or bool(p.get("requires_confirmation"))
     return {
         "action": "browser_task",
         "goal": goal,
         "site": site,
+        "browser": browser_name,
+        "action_urls": action_urls,
         "requires_confirmation": sensitive,
         "password_handling": "user_only",
         "steps": _build_steps(goal, site, sensitive),

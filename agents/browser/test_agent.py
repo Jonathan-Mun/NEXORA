@@ -66,3 +66,38 @@ def test_browser_task_blocks_unsafe_browser():
     mod = BrowserModule()
     res = mod.run(AgentRequest("B8", "T8", json.dumps({"action": "open_url", "params": {"url": "https://example.com", "browser": "rm -rf"}})))
     assert res.status == "blocked"
+
+
+def test_browser_switch_account_routes_and_context_inheritance():
+    mod = BrowserModule()
+    res = mod.run(
+        AgentRequest(
+            "B9",
+            "T9",
+            "déconnecte moi et reconnecte un autre compte",
+            context={"last_site": "https://www.chess.com", "last_browser": "brave"},
+        )
+    )
+    assert res.status == "success"
+    p = res.claimed_by_agent
+    assert p["site"] == "https://www.chess.com"
+    assert p["browser"] == "brave"
+    assert p["requires_confirmation"] is True
+    assert p["password_handling"] == "user_only"
+    assert p["action_urls"] == [
+        "https://www.chess.com/logout",
+        "https://www.chess.com/login_and_go",
+    ]
+
+
+def test_browser_known_site_shortcut_and_gmail_compose():
+    mod = BrowserModule()
+    chess = mod.run(AgentRequest("B10", "T10", "ouvre chess sur brave"))
+    assert chess.status == "success"
+    assert chess.claimed_by_agent["url"] == "https://www.chess.com"
+    assert chess.claimed_by_agent["browser"] == "brave"
+
+    mail = mod.run(AgentRequest("B11", "T11", "envoie un mail à monique@gmail.com"))
+    assert mail.status == "success"
+    assert "view=cm" in mail.claimed_by_agent["action_urls"][0]
+    assert "monique%40gmail.com" in mail.claimed_by_agent["action_urls"][0]
