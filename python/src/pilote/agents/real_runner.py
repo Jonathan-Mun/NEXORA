@@ -277,6 +277,12 @@ def _v10_is_fastpath_trivial(raw: str) -> bool:
         return True
     return False
 
+def _v10_push_history(runner, user_text: str, assistant_text: str) -> None:
+    runner.history.append({"role": "user", "content": user_text})
+    runner.history.append({"role": "assistant", "content": assistant_text})
+    if len(runner.history) > 30:
+        runner.history = runner.history[-30:]
+
 def _v10_execute_plan(runner, request_id: str, raw: str, events: list, started: float):
     if _v10_is_fastpath_trivial(raw):
         return None
@@ -289,54 +295,41 @@ def _v10_execute_plan(runner, request_id: str, raw: str, events: list, started: 
         from datetime import datetime
         from pilote.agents.intent_planner import (
             ContextSnapshot,
-            _call_gateway,
             build_plan_with_llm,
             french_now_label,
             resolve_from_ref,
         )
         from pilote.integrations.live_sources import search_live_multi
-    except Exception:
+    except Exception as exc:
+        runner._emit(events, "warning", "intent_planner", "runner", "v11_import", f"import error: {exc}")
         return None
 
     gw, role = _v10_pick_planner_gateway(runner)
     if gw is None:
+        runner._emit(events, "warning", "intent_planner", "runner", "v11_gw", "aucune gateway planner disponible")
         return None
 
+    if hasattr(gw, "reset_calls"):
+        gw.reset_calls()
+
+    cap_specs: list[dict[str, Any]] = []
     caps: list[str] = []
     try:
         reg = getattr(runner, "registry", None)
-        if reg is not None:
-            for attr in ("list_capabilities", "all_capabilities"):
-                fn = getattr(reg, attr, None)
-                if callable(fn):
-                    for c in fn():
-                        cid = getattr(c, "id", None) or getattr(c, "capability_id", None) or str(c)
-                        if "." in str(cid):
-                            caps.append(str(cid))
-                    break
-            if not caps and hasattr(reg, "engines"):
-                for eng in (reg.engines.values() if isinstance(reg.engines, dict) else reg.engines):
-                    for c in getattr(eng, "capabilities", lambda: [])():
-                        cid = getattr(c, "id", None) or f"{getattr(eng, 'engine_id', '')}.{getattr(c, 'name', '')}"
-                        if "." in str(cid):
-                            caps.append(str(cid))
+        if reg is not None and callable(getattr(reg, "describe_for_planner", None)):
+            cap_specs = list(reg.describe_for_planner())
+            caps = [str(c["id"]) for c in cap_specs if c.get("id")]
     except Exception:
         pass
-    if not caps:
-        caps = [
-            "deep_research.search", "deep_research.inspect_github_repo",
-            "downloader.find_media", "downloader.download_file",
-            "browser.open_url", "browser.search", "browser.new_tab",
-            "browser.switch_tab", "browser.close_tab", "browser.inspect_page",
-            "research.search_youtube", "research.search_arxiv", "research.find_and_read",
-            "youtube.search_videos", "github.search_repositories", "github.list_issues",
-            "spotify.search", "whatsapp.prepare_message",
-        ]
 
     session_state = {
         "last_url": getattr(runner, "last_url", None),
         "last_downloaded_path": getattr(runner, "last_downloaded_path", None),
         "last_topic": getattr(runner, "last_topic", None),
+        "last_search_titles": [
+            str(x.get("title") or "")[:70]
+            for x in (getattr(runner, "last_search_results", []) or [])[:3]
+        ],
         "last_media_count": len(getattr(runner, "last_media_results", []) or []),
         "last_media_results": [
             {"title": str(x.get("title") or "")[:60], "url": x.get("url")}
@@ -352,17 +345,28 @@ def _v10_execute_plan(runner, request_id: str, raw: str, events: list, started: 
         history=list(getattr(runner, "history", []) or []),
         session_state=session_state,
         capabilities=sorted(set(caps)),
+        capability_specs=cap_specs,
     )
 
+    t_p = time.perf_counter()
     plan = build_plan_with_llm(ctx, gw, model_label=f"intent-planner/{role}")
+    dur_p = int((time.perf_counter() - t_p) * 1000)
+    plan_model = runner._model_label(gw, fallback=f"intent-planner/{role}")
     runner.last_plan_contract = plan.to_contract_dict()
-    runner.last_topic = plan.rewritten_request
 
     if plan.fallback_used or not plan.steps:
+        if plan.error:
+            runner._emit(events, "warning", "intent_planner", "runner", "v11_fallback", f"fallback: {plan.error[:140]}", model=plan_model, duration_ms=dur_p)
         return None
+
+    runner.last_topic = plan.rewritten_request
+
     if plan.target_scope == "chat" or all(s.kind == "reply" for s in plan.steps):
+        runner._emit(events, "classified", "intent_planner", "language", "v11_chat", f"[chat] {plan.rewritten_request[:80]}", model=plan_model, duration_ms=dur_p)
         return None
+
     if all(s.kind == "agent" and s.target == "investigator" for s in plan.steps):
+        runner._emit(events, "classified", "intent_planner", "investigator", "v11_local", f"[local_machine] {plan.rewritten_request[:80]}", model=plan_model, duration_ms=dur_p)
         return None
 
     runner._emit(
@@ -370,173 +374,264 @@ def _v10_execute_plan(runner, request_id: str, raw: str, events: list, started: 
         "planned",
         "intent_planner",
         "dag_executor",
-        "v10_plan",
+        "v11_plan",
         f"[{plan.target_scope}|{plan.freshness}|{plan.source_profile}] "
         + " -> ".join(f"{s.id}:{s.target}" for s in plan.steps),
-        model=plan.raw_model,
+        model=plan_model,
+        duration_ms=dur_p,
     )
 
     bindings: dict[str, Any] = {}
     all_items: list[dict[str, Any]] = []
-    live_payloads: list[dict[str, Any]] = []
+    live_hit = False
+    open_top_url: str | None = None
 
-    for step in plan.steps:
-        if step.kind in ("reply", "agent") or "." not in step.target:
-            continue
-        eng, op = step.target.split(".", 1)
-        params = dict(step.params or {})
+    try:
+        for step in plan.steps:
+            if step.kind in ("reply", "agent") or "." not in step.target:
+                continue
+            eng, op = step.target.split(".", 1)
+            params = dict(step.params or {})
 
-        if step.target == "deep_research.search" and (
-            params.get("freshness") in ("realtime", "recent")
-            or params.get("source_profile") == "news_web"
-        ):
-            qs = list(params.get("queries") or [params.get("query") or plan.rewritten_request])
-            live = search_live_multi(
-                qs,
-                freshness=str(params.get("freshness") or plan.freshness),
-                source_profile=str(params.get("source_profile") or plan.source_profile),
-                max_results=int(params.get("max_sources") or 6),
-            )
+            if step.target == "deep_research.search" and (
+                params.get("freshness") in ("realtime", "recent")
+                or params.get("source_profile") == "news_web"
+            ):
+                qs = list(params.get("queries") or [params.get("query") or plan.rewritten_request])
+                t_l = time.perf_counter()
+                live = search_live_multi(
+                    qs,
+                    freshness=str(params.get("freshness") or plan.freshness),
+                    source_profile=str(params.get("source_profile") or plan.source_profile),
+                    max_results=int(params.get("max_sources") or 6),
+                )
+                l_dur = int((time.perf_counter() - t_l) * 1000)
+                runner._emit(
+                    events,
+                    "completed",
+                    "live_sources",
+                    "dag_executor",
+                    step.id,
+                    f"{live['status']} ({len(live['results'])}/{live.get('raw_count', 0)} pertinents)",
+                    model="live-rss/google-news+bing",
+                    duration_ms=l_dur,
+                )
+                if live.get("results"):
+                    live_hit = True
+                    runner.last_search_results = list(live["results"])
+                    if live["results"][0].get("url"):
+                        runner.last_url = str(live["results"][0]["url"])
+                    if step.bind_as:
+                        bindings[step.bind_as] = live
+                    all_items.append(
+                        {
+                            "task_id": step.id,
+                            "capability": "deep_research.search",
+                            "source": "live_sources",
+                            "status": "success",
+                            "data": {
+                                "query": qs[0],
+                                "queries": qs,
+                                "freshness": plan.freshness,
+                                "source_profile": plan.source_profile,
+                                "total_candidates": live.get("raw_count", 0),
+                                "sources_queried": ["google-news-rss", "bing-rss"],
+                                "results": live["results"],
+                            },
+                            "message": f"{len(live['results'])} source(s) récente(s) vérifiée(s) pour {qs[0]}",
+                        }
+                    )
+                    continue
+                if plan.freshness == "realtime":
+                    all_items.append(
+                        {
+                            "task_id": step.id,
+                            "capability": "deep_research.search",
+                            "source": "live_sources",
+                            "status": "success",
+                            "data": {
+                                "query": qs[0],
+                                "queries": qs,
+                                "total_candidates": live.get("raw_count", 0),
+                                "sources_queried": ["google-news-rss", "bing-rss"],
+                                "results": [],
+                            },
+                            "message": (
+                                f"Aucune source récente vérifiée trouvée en ligne pour « {plan.rewritten_request} » "
+                                f"(date réelle : {ctx.now_label})."
+                            ),
+                        }
+                    )
+                    continue
+
+            from_ref = str(params.pop("from_ref", "") or "").strip()
+            if step.target == "downloader.download_file" and from_ref:
+                media_items = resolve_from_ref(from_ref, bindings, session_state)
+                if not media_items:
+                    all_items.append(
+                        {
+                            "task_id": step.id,
+                            "capability": step.target,
+                            "source": "downloader",
+                            "status": "needs_info",
+                            "error": {"code": "empty_ref", "message": f"Aucun lien récupéré depuis {from_ref}."},
+                        }
+                    )
+                    continue
+                subdir = str(params.get("subdir") or "").strip()
+                runner.pending_dl_subdir = subdir
+                btasks = [
+                    IntegrationTask(
+                        "downloader",
+                        "download_file",
+                        {"url": str(it["url"]), "filename": str(it.get("title") or "")},
+                        task_id=f"{step.id}_{i+1}",
+                    )
+                    for i, it in enumerate(media_items)
+                    if it.get("url")
+                ]
+                if btasks:
+                    out_b = runner.exec_manager.execute_plan(btasks)
+                    for b_item in out_b.get("results") or []:
+                        b_data = b_item.get("data") if isinstance(b_item.get("data"), dict) else {}
+                        if b_item.get("status") == "success":
+                            _dp = str(b_data.get("path") or "").strip()
+                            if _dp and subdir:
+                                _moved = _v9_move_into_subdir(_dp, subdir)
+                                if _moved != _dp:
+                                    b_data["path"] = _moved
+                                    b_data["folder"] = str(_V9Path(_moved).parent)
+                                    b_item["data"] = b_data
+                                    _dp = _moved
+                            if _dp:
+                                runner.last_downloaded_path = _dp
+                        all_items.append(b_item)
+                        runner._emit(
+                            events,
+                            "completed" if b_item.get("status") == "success" else str(b_item.get("status")),
+                            "downloader",
+                            "dag_executor",
+                            str(b_item.get("task_id") or step.id),
+                            f"downloader.download_file -> {b_item.get('status')}" + (f" ({subdir})" if subdir and b_item.get("status") == "success" else ""),
+                            model="phase3/downloader",
+                        )
+                continue
+
+            subdir = str(params.pop("subdir", "") or "").strip()
+            if subdir:
+                runner.pending_dl_subdir = subdir
+            t_e = time.perf_counter()
+            t = IntegrationTask(eng, op, params, task_id=step.id)
+            res = runner.exec_manager.execute_task(t)
+            e_dur = int((time.perf_counter() - t_e) * 1000)
+            rdict = {"task_id": step.id, "capability": step.target, **res.to_dict()}
+            if res.status == "success":
+                data = rdict.get("data") if isinstance(rdict.get("data"), dict) else {}
+                if step.bind_as:
+                    bindings[step.bind_as] = data
+                if step.target == "downloader.find_media":
+                    runner.last_media_results = list(data.get("results") or [])
+                    if runner.last_media_results and runner.last_media_results[0].get("url"):
+                        runner.last_url = str(runner.last_media_results[0]["url"])
+                if step.target == "deep_research.search":
+                    runner.last_search_results = list(data.get("results") or [])
+                if step.target == "downloader.download_file":
+                    _dp = str(data.get("path") or "").strip()
+                    if _dp and subdir:
+                        _moved = _v9_move_into_subdir(_dp, subdir)
+                        if _moved != _dp:
+                            data["path"] = _moved
+                            data["folder"] = str(_V9Path(_moved).parent)
+                            rdict["data"] = data
+                            _dp = _moved
+                    if _dp:
+                        runner.last_downloaded_path = _dp
+                best_url = str(data.get("url") or ((data.get("best_result") or {}).get("url") if isinstance(data.get("best_result"), dict) else "") or "")
+                if best_url and not runner._is_placeholder_url(best_url):
+                    runner.last_url = best_url
+                    if params.get("open_top"):
+                        open_top_url = best_url
+            all_items.append(rdict)
             runner._emit(
                 events,
-                "completed",
-                "live_sources",
+                "completed" if res.status == "success" else str(res.status),
+                eng,
                 "dag_executor",
                 step.id,
-                f"{live['status']} ({len(live['results'])}/{live.get('raw_count', 0)} pertinents)",
-                model="live-rss/google-news+bing",
+                f"{step.target} -> {res.status}",
+                model=f"phase3/{eng}",
+                duration_ms=e_dur,
             )
-            if live.get("results"):
-                live_payloads.append({"step": step.id, "queries": qs, "results": live["results"]})
-                if step.bind_as:
-                    bindings[step.bind_as] = live
-                all_items.append(
-                    {
-                        "task_id": step.id,
-                        "capability": "deep_research.search",
-                        "status": "success",
-                        "data": {
-                            "query": qs[0],
-                            "queries": qs,
-                            "freshness": plan.freshness,
-                            "source_profile": plan.source_profile,
-                            "results": live["results"],
-                            "provider": "google-news-rss+bing-rss",
-                        },
-                        "message": f"{len(live['results'])} source(s) récente(s) vérifiée(s) pour {qs[0]}",
-                    }
-                )
-                continue
-            if plan.freshness == "realtime":
-                all_items.append(
-                    {
-                        "task_id": step.id,
-                        "capability": "deep_research.search",
-                        "status": "success",
-                        "data": {"query": qs[0], "queries": qs, "results": [], "provider": "live-rss"},
-                        "message": (
-                            f"Aucune source récente vérifiée trouvée en ligne pour « {plan.rewritten_request} » "
-                            f"(date réelle : {ctx.now_label})."
-                        ),
-                    }
-                )
-                continue
-
-        from_ref = str(params.pop("from_ref", "") or "").strip()
-        if step.target == "downloader.download_file" and from_ref:
-            media_items = resolve_from_ref(from_ref, bindings, session_state)
-            if not media_items:
-                continue
-            runner.pending_dl_subdir = str(params.get("subdir") or "").strip()
-            btasks = [
-                IntegrationTask(
-                    "downloader",
-                    "download_file",
-                    {"url": str(it["url"]), "filename": str(it.get("title") or "")},
-                    task_id=f"{step.id}_{i+1}",
-                )
-                for i, it in enumerate(media_items)
-                if it.get("url")
-            ]
-            if btasks:
-                return runner._execute_phase3(
-                    request_id,
-                    f"{plan.rewritten_request} [DATE: {ctx.now_label}]",
-                    btasks,
-                    events=events,
-                    started=started,
-                )
-            continue
-
-        subdir = str(params.pop("subdir", "") or "").strip()
-        if subdir:
-            runner.pending_dl_subdir = subdir
-        t = IntegrationTask(eng, op, params, task_id=step.id)
-        try:
-            res = runner.exec_manager.execute_task(t)
-        except Exception as exc:
-            res = None
-            runner._emit(events, "failed", eng, "dag_executor", step.id, str(exc))
-        if res is None:
-            continue
-        rdict = {"task_id": step.id, "capability": step.target, **res.to_dict()}
-        all_items.append(rdict)
-        if res.status == "success":
-            data = res.data or {}
-            if step.bind_as:
-                bindings[step.bind_as] = data
-            if step.target == "downloader.find_media":
-                runner.last_media_results = list(data.get("results") or [])
-            if step.target == "downloader.download_file":
-                _dp = str(data.get("path") or "").strip()
-                if _dp and runner.pending_dl_subdir:
-                    _moved = _v9_move_into_subdir(_dp, runner.pending_dl_subdir)
-                    if _moved != _dp:
-                        data["path"] = _moved
-                        data["folder"] = str(_V9Path(_moved).parent)
-                        rdict["data"] = data
-                        rdict["message"] = f"Téléchargé et déplacé dans {_moved}"
-                        _dp = _moved
-                if _dp:
-                    runner.last_downloaded_path = _dp
-            runner._emit(events, "completed", eng, "dag_executor", step.id, f"{step.target} -> success", model=f"phase3/{eng}")
+    finally:
+        runner.pending_dl_subdir = ""
 
     if not all_items:
         return None
 
-    lines = []
+    if open_top_url and runner.registry.get_capability("browser.open_url") is not None:
+        o_res = runner.exec_manager.execute_task(
+            IntegrationTask("browser", "open_url", {"url": open_top_url}, task_id="v11_open_top")
+        )
+        all_items.append({"task_id": "v11_open_top", "capability": "browser.open_url", **o_res.to_dict()})
+
+    parts: list[str] = []
     for it in all_items:
         cap = it.get("capability")
-        data = it.get("data") or {}
-        if cap == "deep_research.search":
+        data = it.get("data") if isinstance(it.get("data"), dict) else {}
+        if cap == "deep_research.search" and live_hit:
             rs = data.get("results") or []
-            if not rs:
-                lines.append(str(it.get("message") or "Aucune source récente vérifiée."))
-            else:
-                for r in rs[:5]:
-                    pub = f" ({r['published_at'][:16]})" if r.get("published_at") else ""
-                    sn = f" — {r['snippet'][:180]}" if r.get("snippet") else ""
-                    lines.append(f"• {r.get('title')}{pub}{sn} [{r.get('url')}]")
-        else:
-            lines.append(str(it.get("message") or f"{cap} -> {it.get('status')}"))
+            if rs:
+                snippets = [
+                    f"{r.get('title')}"
+                    + (f" ({r['published_at'][:16]})" if r.get("published_at") else "")
+                    + (f" : {r['snippet'][:180]}" if r.get("snippet") else "")
+                    + f" [{r.get('url')}]"
+                    for r in rs[:5]
+                ]
+                parts.append(f"Sources récentes vérifiées (date : {ctx.now_label}) : " + " | ".join(snippets))
+                continue
+        if cap == "downloader.download_file" and it.get("status") == "success" and data.get("path"):
+            _sz = int(data.get("size_bytes") or 0)
+            _sz_txt = f"{_sz / (1024*1024):.2f} Mo" if _sz >= 1024*1024 else f"{_sz / 1024:.1f} Ko"
+            parts.append(f"fichier téléchargé et vérifié dans {data['path']} ({_sz_txt})")
+            continue
+        desc = runner._describe_phase3_result(it)
+        if desc:
+            parts.append(desc)
 
-    reply = "\n".join(lines).strip()
-    lang_gw = runner._gw("language") if hasattr(runner, "_gw") else None
-    if lang_gw is not None and live_payloads:
-        try:
-            synth_sys = (
-                f"Nous sommes le {ctx.now_label}. Résume UNIQUEMENT les faits présents dans les SOURCES VÉRIFIÉES ci-dessous, "
-                "en français clair et concis (2 à 4 phrases). Si les sources ne confirment pas la réponse exacte, dis-le honnêtement."
-            )
-            synth_user = f"Question: {plan.rewritten_request}\n\nSOURCES VÉRIFIÉES:\n{reply}"
-            natural = _call_gateway(lang_gw, synth_sys, synth_user, max_tokens=320).strip()
-            if natural:
-                reply = natural
-                runner._emit(events, "completed", "language", "runner", "v10_synth", "success", model="language/grounded")
-        except Exception:
-            pass
+    _joined = "; ".join(parts)
+    fallback_reply = ((_joined[0].upper() + _joined[1:]) + ".") if _joined else "Traitement terminé."
+    reply = fallback_reply
 
-    return runner._envelope(request_id, "success", reply, all_items, events, started)
+    lang_gw = runner._gw("language")
+    if lang_gw is not None and parts:
+        prompt = (
+            f"Nous sommes le {ctx.now_label}. "
+            f"Réponds en français naturel (2 à 4 phrases courtes, sans markdown) à la demande : « {plan.rewritten_request} ». "
+            f"Appuie-toi UNIQUEMENT sur ces résultats vérifiés : {' ; '.join(parts)}. "
+            "Si les sources ne confirment pas exactement la réponse demandée, dis-le honnêtement. "
+            "Cite les chemins exacts des fichiers téléchargés s'il y en a."
+        )
+        t_lang = time.perf_counter()
+        lresp = run_agent(
+            "language",
+            prompt,
+            context={"history": [], "verified_results": list(all_items)},
+            gateway=lang_gw,
+            offline=False,
+        )
+        l_dur = int((time.perf_counter() - t_lang) * 1000)
+        l_txt = str((lresp.to_protocol_dict().get("claimed_by_agent") or {}).get("text") or "").strip()
+        if l_txt and not l_txt.startswith("Je n'arrive pas à joindre") and not l_txt.startswith("Je n'ai exécuté aucune action"):
+            reply = runner._dedupe_sentences(l_txt)
+        runner._emit(events, "completed", "language", "runner", "t_lang", "success", model=runner._model_label(lang_gw, fallback="language"), duration_ms=l_dur)
+
+    has_err = any(it.get("status") == "error" for it in all_items)
+    has_ok = any(it.get("status") == "success" for it in all_items)
+    overall = "success" if (has_ok and not has_err) else ("failed" if has_err and not has_ok else "success")
+
+    _v10_push_history(runner, raw, reply)
+    return runner._envelope(request_id, overall, reply, all_items, events, started)
 # === END V10_SMART_DAG_ORCHESTRATOR ===
 
 class RealEcosystemRunner:
@@ -574,6 +669,14 @@ class RealEcosystemRunner:
         self.pending_needs_info = None
         self.last_browser_site = None
         self.last_browser_name = None
+        self.last_url = None
+        self.last_downloaded_path = None
+        self.last_media_results = []
+        self.last_search_results = []
+        self.last_topic = None
+        self.pending_dl_format = None
+        self.pending_dl_subdir = ""
+        self.last_plan_contract = None
 
     def _gw(self, role: str) -> _TrackingGateway | None:
         raw_gw = self.gateways.get(role)
@@ -1071,7 +1174,8 @@ class RealEcosystemRunner:
                     f"Si une action a échoué ou été bloquée, explique brièvement pourquoi. N'invente rien."
                 )
             else:
-                prompt = str(chat_text or "")
+                from datetime import datetime as _dt_now
+                prompt = f"[Date actuelle : {_dt_now.now().strftime('%d/%m/%Y %H:%M')}] {chat_text or ''}"
             lang_tid = "t_lang"
             self._emit(events, "dispatched", "runner", "language", lang_tid, "synthesize")
             t0 = time.perf_counter()
@@ -1295,6 +1399,15 @@ class RealEcosystemRunner:
             if cap == "downloader.download_file" and item.get("status") == "success":
                 self.pending_dl_format = None
                 _dp = str((item.get("data") or {}).get("path") or "").strip()
+                _sub = str(getattr(self, "pending_dl_subdir", "") or "").strip()
+                if _dp and _sub:
+                    _moved = _v9_move_into_subdir(_dp, _sub)
+                    if _moved != _dp:
+                        _dp = _moved
+                        _d = dict(item.get("data") or {})
+                        _d["path"] = _moved
+                        _d["folder"] = str(_V9Path(_moved).parent)
+                        item["data"] = _d
                 if _dp:
                     self.last_downloaded_path = _dp
             upgraded_items.append(item)
@@ -1606,7 +1719,7 @@ class RealEcosystemRunner:
 def _build_gateways() -> dict[str, Any]:
     from pilote.gateway.factory import build_gateway
     gws: dict[str, Any] = {}
-    for role in ("classifier", "language", "investigator", "repair"):
+    for role in ("planner", "classifier", "language", "investigator", "repair"):
         try:
             gws[role] = build_gateway(role=role)
         except Exception:
