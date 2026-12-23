@@ -1,0 +1,11 @@
+[package]
+name = "nexora-core"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+pilote-guard = { path = "../pilote-guard" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
