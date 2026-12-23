@@ -151,7 +151,7 @@ Actions par agent :
 - write_file {"path":chemin,"content":str,"mode":"create"|"append"|"overwrite"}.
 - run_command {"command":str} (sans shell : | && || ; > >> 2> OK ; interdits : $(...), `...`, <, & seul, ${...} ; « cd » seul -> chat ; admin -> préfixe sudo).
 [browser]
-- open_url {"url":https://...,"browser":"brave"|"firefox"|"chromium"|"google-chrome"(opt)} : ouvrir un site ou recherche web. Jamais xdg-open.
+- open_url {"url":https://...,"browser":"brave"|"firefox"|"chromium"|"google-chrome"(opt)} : ouvrir un site réel connu (préfère "brave" ou context.last_browser). JAMAIS xdg-open, JAMAIS d'URL placeholder comme <url_trouvée> ou example.com.
 - browser_task {"goal":str,"site":"https://..."(opt),"requires_confirmation":bool(opt)} : action interactive dans un navigateur/site (se connecter/déconnecter, envoyer un e-mail ou message, cliquer un bouton web, lancer une partie, remplir un formulaire). Compte/login/e-mail/paiement/envoi -> requires_confirmation=true (même si l'adresse e-mail est incomplète, reste en order avec requires_confirmation=true). Ne manipule jamais de mot de passe.
 [vision]
 - vision_task {"goal":str,"requires_confirmation":bool(opt)} : action graphique sur l'écran hors navigateur (cliquer/repérer un élément visuel, lire une zone à l'écran, vérifier visuellement une fenêtre).
