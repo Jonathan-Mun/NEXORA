@@ -50,6 +50,17 @@ class OpenAICompatibleProvider:
                 r = self._client.post(self.url, json=body, headers={"Authorization": f"Bearer {self._key}"})
             except httpx.HTTPError as e:
                 raise GatewayError(f"{self.name}: erreur réseau ({type(e).__name__})") from e
+        if r.status_code == 400 and "tool" in (r.text or "").lower():
+            retry_body = dict(body)
+            retry_body["messages"] = [
+                *body["messages"],
+                {"role": "system", "content": "Réponds uniquement en texte brut ou JSON. N'appelle aucun outil ni fonction."},
+            ]
+            retry_body["temperature"] = 0.0
+            try:
+                r = self._client.post(self.url, json=retry_body, headers={"Authorization": f"Bearer {self._key}"})
+            except httpx.HTTPError as e:
+                raise GatewayError(f"{self.name}: erreur réseau ({type(e).__name__})") from e
         if r.status_code == 429:
             try:
                 wait = float(r.headers.get("retry-after", "30"))
