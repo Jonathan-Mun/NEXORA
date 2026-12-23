@@ -105,7 +105,7 @@ class BrowserEngine:
 
     def get_capabilities(self) -> list[Capability]:
         return [
-            Capability("browser.open_url", "browser", "open_url", "Ouvrir une URL http/https en réutilisant l'onglet actif si possible.", risk_level="low", required_params=("url",), optional_params=("browser",)),
+            Capability("browser.open_url", "browser", "open_url", "Ouvrir une URL http/https (réutilise l'onglet ou ouvre un nouvel onglet si new_tab=True).", risk_level="low", required_params=("url",), optional_params=("browser", "new_tab")),
             Capability("browser.search", "browser", "search", "Rechercher sur un site (web, YouTube, GitHub, Wikipédia) sans multiplier les onglets.", risk_level="low", required_params=("query",), optional_params=("target", "max_results")),
             Capability("browser.inspect_page", "browser", "inspect_page", "Lire le titre, l'URL, le texte visible et les éléments interactifs de la page active.", risk_level="low", optional_params=("url",)),
             Capability("browser.inspect_session", "browser", "inspect_session", "Vérifier l'état de connexion visible d'un site (sans exposer cookies ni mots de passe).", risk_level="low", optional_params=("url", "site")),
@@ -303,7 +303,10 @@ class BrowserEngine:
         ctx, mode, err = self._ensure_context(allow_launch=False)
         if ctx is not None:
             try:
-                page = self._pick_page(ctx, url)
+                if p.get("new_tab") and hasattr(ctx, "new_page"):
+                    page = ctx.new_page()
+                else:
+                    page = self._pick_page(ctx, url)
                 page.goto(url, wait_until="domcontentloaded", timeout=15000)
                 if hasattr(page, "bring_to_front"):
                     page.bring_to_front()
@@ -347,14 +350,31 @@ class BrowserEngine:
             "wikipedia": f"https://fr.wikipedia.org/w/index.php?search={q}",
         }.get(target, f"https://search.brave.com/search?q={q}")
 
+        scraped_results: list[dict[str, Any]] = []
+        try:
+            from pilote.integrations.web_research import WebResearchEngine
+            wres = WebResearchEngine()
+            r_op = "search_youtube" if target == "youtube" else ("search_wikipedia" if target == "wikipedia" else "search_web")
+            sr = wres.execute(IntegrationTask("research", r_op, {"query": query, "max_results": max_results}))
+            if sr.status == "success" and isinstance(sr.data, dict):
+                scraped_results = list(sr.data.get("results") or sr.data.get("videos") or [])[:max_results]
+        except Exception:
+            pass
+        if scraped_results and not p.get("open_browser", True):
+            return IntegrationResult("success", self.engine_id, data={"query": query, "target": target, "search_url": search_url, "results": scraped_results, "mode": "headless_scrape"}, actions=[{"operation": "search", "status": "success"}], verification={"performed": True, "result": f"{len(scraped_results)}_results_scraped"})
+
         res = self._op_open_url({"url": search_url, "browser": p.get("browser") or self.last_browser})
         if res.status != "success":
+            if scraped_results:
+                return IntegrationResult("success", self.engine_id, data={"query": query, "target": target, "search_url": search_url, "results": scraped_results, "mode": "headless_scrape"}, actions=[{"operation": "search", "status": "success"}], verification={"performed": True, "result": f"{len(scraped_results)}_results_scraped"})
             return res
         data = dict(res.data or {})
         data["query"] = query
         data["target"] = target
         data["max_results"] = max_results
-        if data.get("mode") in ("cdp", "persistent_playwright") and self._ctx is not None:
+        if scraped_results:
+            data["results"] = scraped_results
+        elif data.get("mode") in ("cdp", "persistent_playwright") and self._ctx is not None:
             dom = self._inspect_page_state(self._pick_page(self._ctx, search_url))
             data["results"] = (dom.get("links") or [])[:max_results]
         return IntegrationResult("success", self.engine_id, data=data, actions=[{"operation": "search", "status": "success"}], verification=res.verification)
@@ -362,6 +382,35 @@ class BrowserEngine:
     def _op_inspect_page(self, p: dict[str, Any]) -> IntegrationResult:
         ctx, mode, err = self._ensure_context(allow_launch=False)
         if ctx is None:
+            if p.get("url"):
+                ok, norm = _normalize_url(str(p["url"]))
+                if ok:
+                    try:
+                        from pilote.integrations.web_research import WebResearchEngine
+                        fres = WebResearchEngine().execute(IntegrationTask("research", "fetch_page", {"url": norm}))
+                        if fres.status == "success" and isinstance(fres.data, dict):
+                            fd = fres.data
+                            return IntegrationResult(
+                                "success",
+                                self.engine_id,
+                                data={
+                                    "browser": "headless",
+                                    "mode": fd.get("mode") or "http_dom",
+                                    "website": _host_of(norm),
+                                    "url": norm,
+                                    "title": fd.get("title") or "",
+                                    "visible_text": fd.get("text_excerpt") or "",
+                                    "headings": fd.get("headings") or [],
+                                    "buttons": [],
+                                    "links": fd.get("links") or [],
+                                    "inputs": [],
+                                    "vision_needed": False,
+                                },
+                                actions=[{"operation": "inspect_page", "status": "success"}],
+                                verification={"performed": True, "result": "dom_inspected_headless"},
+                            )
+                    except Exception:
+                        pass
             return IntegrationResult.fail(self.engine_id, "cdp_required", f"Inspection DOM impossible sans Playwright/CDP actif ({err}).", recoverable=True)
         target_url = None
         if p.get("url"):
@@ -560,7 +609,21 @@ class BrowserEngine:
                 return IntegrationResult.fail(self.engine_id, "invalid_tab_index", f"Index d'onglet invalide : {idx}")
             pg = pages[idx]
         else:
-            pg = self._pick_page(ctx, str(p.get("target") or ""))
+            tgt = str(p.get("target") or "").strip().lower()
+            pg = None
+            if tgt:
+                for cand in reversed(pages):
+                    curl = str(getattr(cand, "url", "") or "").lower()
+                    ctitle = ""
+                    try:
+                        ctitle = str(cand.title() or "").lower()
+                    except Exception:
+                        pass
+                    if tgt in curl or tgt in ctitle:
+                        pg = cand
+                        break
+            if pg is None:
+                pg = self._pick_page(ctx, tgt)
         if hasattr(pg, "bring_to_front"):
             pg.bring_to_front()
         self.last_site = str(getattr(pg, "url", "") or "") or self.last_site
@@ -573,7 +636,23 @@ class BrowserEngine:
         pages = list(getattr(ctx, "pages", None) or [])
         if not pages:
             return IntegrationResult.fail(self.engine_id, "no_tabs", "Aucun onglet à fermer.")
-        pg = pages[int(p["index"])] if p.get("index") is not None and 0 <= int(p["index"]) < len(pages) else self._pick_page(ctx, str(p.get("target") or ""))
+        tgt_c = str(p.get("target") or "").strip().lower()
+        pg = None
+        if p.get("index") is not None and 0 <= int(p["index"]) < len(pages):
+            pg = pages[int(p["index"])]
+        elif tgt_c:
+            for cand in reversed(pages):
+                curl = str(getattr(cand, "url", "") or "").lower()
+                ctitle = ""
+                try:
+                    ctitle = str(cand.title() or "").lower()
+                except Exception:
+                    pass
+                if tgt_c in curl or tgt_c in ctitle:
+                    pg = cand
+                    break
+        if pg is None:
+            pg = self._pick_page(ctx, tgt_c)
         url = str(getattr(pg, "url", "") or "")
         pg.close()
         return IntegrationResult("success", self.engine_id, data={"closed_url": url}, verification={"performed": True, "result": "tab_closed"})
