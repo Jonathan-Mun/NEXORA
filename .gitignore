@@ -15,3 +15,12 @@ rust/target/
 pilote_upgrade*.py
 pilote_fix_env.py
 *.bak
+
+# NEXORA V1 runtime
+core-rust/target/
+storage/database/*.db
+storage/database/*.db-*
+storage/history/
+storage/files/
+logs/
+*.db
