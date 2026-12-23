@@ -1,18 +1,23 @@
-"""Architecture unifiée Classifier + Task Graph Planner LLM pour NEXORA."""
+"""Architecture unifiée Classifier + Task Graph Planner LLM pour NEXORA (v11).
+
+Compatible nativement avec pilote.gateway.base.Provider / _TrackingGateway :
+    resp = gateway.complete(LLMRequest(messages=..., max_tokens=..., temperature=0.0, json_mode=True))
+"""
 from __future__ import annotations
 
-import inspect
 import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from pilote.gateway.base import LLMRequest
+
 VALID_SCOPES = {"external_web", "local_machine", "both", "chat"}
 VALID_FRESHNESS = {"realtime", "recent", "evergreen"}
 VALID_PROFILES = {"news_web", "general_web", "technical", "academic", "media", "repo", "local"}
 VALID_KINDS = {"integration", "agent", "reply"}
-LOCAL_AGENTS = {"investigator", "repair", "executor", "language"}
+LOCAL_AGENTS = {"investigator", "repair", "executor", "execution", "language"}
 
 _DAYS_FR = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 _MONTHS_FR = [
@@ -36,27 +41,42 @@ class ContextSnapshot:
     history: list[dict[str, str]] = field(default_factory=list)
     session_state: dict[str, Any] = field(default_factory=dict)
     capabilities: list[str] = field(default_factory=list)
+    capability_specs: list[dict[str, Any]] = field(default_factory=list)
+
+    def _format_capabilities(self) -> str:
+        if self.capability_specs:
+            lines: list[str] = []
+            for c in self.capability_specs:
+                cid = str(c.get("id") or "")
+                if not cid:
+                    continue
+                req = list(c.get("required_params") or [])
+                opt = list(c.get("optional_params") or [])
+                desc = str(c.get("description") or "").replace("\n", " ").strip()[:120]
+                p_txt = f"req={req} opt={opt}" if (req or opt) else ""
+                lines.append(f"- {cid} ({p_txt}): {desc}")
+            return "\n".join(lines)
+        return ", ".join(sorted(self.capabilities))
 
     def to_prompt_block(self) -> str:
         hist_lines: list[str] = []
         for msg in self.history[-8:]:
             role = str(msg.get("role") or "user")
             content = str(msg.get("content") or "").replace("\n", " ").strip()
-            if len(content) > 260:
-                content = content[:257] + "..."
+            if len(content) > 280:
+                content = content[:277] + "..."
             if content:
                 hist_lines.append(f"- {role}: {content}")
         hist_text = "\n".join(hist_lines) if hist_lines else "(aucun historique)"
 
         st = {k: v for k, v in self.session_state.items() if v not in (None, "", [], {})}
-        st_text = json.dumps(st, ensure_ascii=False)[:900] if st else "{}"
+        st_text = json.dumps(st, ensure_ascii=False)[:1000] if st else "{}"
 
-        caps_text = ", ".join(sorted(self.capabilities))
         return (
             f"DATE RÉELLE: {self.now_label} (ISO: {self.iso_date})\n"
             f"ÉTAT DE SESSION: {st_text}\n"
             f"HISTORIQUE RÉCENT:\n{hist_text}\n"
-            f"CAPACITÉS DISPONIBLES: {caps_text}\n"
+            f"CAPACITÉS DISPONIBLES:\n{self._format_capabilities()}\n"
             f"PROMPT ACTUEL: {self.raw_prompt}"
         )
 
@@ -98,6 +118,7 @@ class ExecutionPlan:
     fallback_used: bool = False
     raw_model: str = ""
     warnings: list[str] = field(default_factory=list)
+    error: str = ""
 
     def to_contract_dict(self) -> dict[str, Any]:
         return {
@@ -109,36 +130,39 @@ class ExecutionPlan:
             "steps": [s.to_dict() for s in self.steps],
             "fallback_used": self.fallback_used,
             "warnings": self.warnings,
+            **({"error": self.error} if self.error else {}),
         }
 
 
 PLANNER_SYSTEM_PROMPT = """Tu es le Classifier et Task Graph Planner central de NEXORA.
-Ta mission : comprendre L'INTENTION RÉELLE du prompt utilisateur (même court, elliptique, avec fautes ou multi-étapes), résoudre toute référence au contexte/historique/date réelle, et produire UN OBJET JSON STRICT représentant le plan d'exécution ordonné.
+Ta mission : comprendre L'INTENTION RÉELLE du prompt (même court, elliptique, avec fautes ou multi-étapes), résoudre toute référence au contexte/historique/date réelle, et produire UN OBJET JSON STRICT décrivant le plan d'exécution ordonné.
 
 RÈGLES ABSOLUES :
-1. Réponds UNIQUEMENT en JSON valide (aucun texte avant ni après, pas de markdown).
-2. Résous toujours les pronoms et ellipses grâce à l'HISTORIQUE RÉCENT et l'ÉTAT DE SESSION :
-   - ex: après "Le Real madrid joue aujourd'hui ?", le message "bah verifie mme sur internet" devient "Vérifier sur internet si le Real Madrid joue aujourd'hui (DATE RÉELLE)".
-3. Utilise toujours la DATE RÉELLE pour toute question temporelle ("aujourd'hui", "demain", "dernier", "actuel", "cette semaine").
-4. Distingue strictement `target_scope` :
-   - `external_web` : faits externes, actualités, sport, météo, versions de logiciels/noyaux, documentation, recherche web, médias, dépôts GitHub. NE JAMAIS utiliser `investigator` pour cela !
+1. Réponds UNIQUEMENT en JSON valide (aucun texte avant ni après, pas de balises markdown).
+2. Résous toujours les pronoms et ellipses avec HISTORIQUE RÉCENT et ÉTAT DE SESSION :
+   - ex: après "Le Real madrid joue aujourd'hui ?", "bah verifie mme sur internet" devient "Vérifier sur internet si le Real Madrid joue aujourd'hui (DATE RÉELLE)".
+   - ex: après un `find_media`, "télécharge les 5" utilise `from_ref="$state.last_media_results[:5]"`.
+   - ex: après un dépôt GitHub consulté, "de quoi parle ce dépôt ?" utilise `deep_research.inspect_github_repo`.
+3. Utilise la DATE RÉELLE pour toute question temporelle ("aujourd'hui", "demain", "dernier", "actuel", "cette semaine", "2026"...).
+4. Choisis `target_scope` avec précision :
+   - `external_web` : faits externes, actualités, sport, météo, versions de logiciels/noyaux, recherche web, médias, dépôts GitHub. INTERDIT d'utiliser `investigator` pour cela.
    - `local_machine` : diagnostic de LA machine de l'utilisateur ("mon PC", "ma RAM", "mon disque", "quel noyau j'utilise", "mes processus", "ma batterie"). Utiliser `kind="agent", target="investigator"`.
-   - `both` : combine recherche/téléchargement web ET action locale.
-   - `chat` : pure salutation, remerciement, blague, discussion générale sans besoin de vérification factuelle récente ni d'action.
-5. Choisis `freshness` et `source_profile` avec soin :
+   - `both` : combine action web ET action locale.
+   - `chat` : pure salutation, remerciement, blague, discussion générale sans fait récent à vérifier ni action.
+5. Choisis `freshness` et `source_profile` :
    - `realtime` + `news_web` : match du jour, horaires, météo, actualités du jour, prix/cours.
    - `recent` + `news_web` ou `technical` : nouvelle version (ex: noyau Linux 7.0, Rust 1.85), annonces récentes.
-   - `evergreen` + `academic` : articles scientifiques, arXiv, théories, cours de fond.
+   - `evergreen` + `academic` : articles scientifiques, arXiv, cours de fond.
    - `evergreen` + `media` : photos, fonds d'écran, images, livres, musiques libres.
-   - `evergreen` + `repo` : dépôts GitHub, code source, releases.
-6. Dès qu'il y a une question factuelle vérifiable, une actualité ou une demande de recherche web, utilise `deep_research.search` avec 2 requêtes précises `queries` (une FR, une EN si pertinent, incluant la date exacte si `realtime`).
-7. Découpe TOUJOURS les demandes multi-étapes en `steps` ordonnées avec `depends_on` et `from_ref` :
-   - Exemple : "Trouve moi une photo de naruto puis télécharge les 5 et met dans le dossier Naruto"
+   - `evergreen` + `repo` : dépôts GitHub, README, releases.
+6. Dès qu'il y a un fait vérifiable, une actualité ou une recherche web, utilise `deep_research.search` avec 2 requêtes précises `queries` (FR + EN si pertinent, avec la date exacte si `realtime`).
+7. Découpe TOUJOURS les prompts multi-étapes en `steps` ordonnées avec `depends_on`, `bind_as` et `from_ref` :
+   - ex: "Trouve moi une photo de naruto puis télécharge les 5 et met dans le dossier Naruto"
      -> s1: `downloader.find_media` (`query="naruto"`, `kind="wallpaper"`, `max_results=5`, `bind_as="media"`)
      -> s2: `downloader.download_file` (`from_ref="$media.results[:5]"`, `subdir="Naruto"`, `parallel=true`, `depends_on=["s1"]`)
-   - Ne mets JAMAIS un nom de dossier dangereux (`..`, `/`). Mets juste le nom simple (ex: `"Naruto"`).
+   - Mets un nom de dossier simple dans `subdir` (jamais de `..` ni `/`).
    - N'invente JAMAIS une URL (`example.com`, `<url>`).
-8. Utilise UNIQUEMENT des `target` présents dans `CAPACITÉS DISPONIBLES` (ou `investigator` pour `local_machine`, ou `reply` pour `chat`).
+8. N'utilise que des `target` présents dans CAPACITÉS DISPONIBLES (ou `investigator` pour `local_machine`, ou `reply` pour `chat`).
 
 SCHÉMA JSON EXACT :
 {
@@ -166,11 +190,13 @@ EXEMPLES :
 - Prompt: "Le Real madrid joue aujourd'hui ?" (date: 23 décembre 2026)
   -> {"rewritten_request":"Vérifier si le Real Madrid joue un match aujourd'hui le 23 décembre 2026","target_scope":"external_web","freshness":"realtime","source_profile":"news_web","confidence":0.97,"steps":[{"id":"s1","kind":"integration","target":"deep_research.search","params":{"queries":["Real Madrid match 23 décembre 2026","Real Madrid schedule December 23 2026"],"freshness":"realtime","source_profile":"news_web","max_sources":6,"read_top":3},"depends_on":[],"bind_as":"search","parallel":false,"goal":"Trouver le calendrier/match du jour du Real Madrid","expected_output":"Date, heure et adversaire vérifiés"}]}
 - Prompt: "Trouve moi une photo de naruto puis télécharge les 5 et met dans le dossier Naruto"
-  -> {"rewritten_request":"Trouver 5 images/fonds d'écran de Naruto puis les télécharger dans ~/Téléchargements/Naruto","target_scope":"external_web","freshness":"evergreen","source_profile":"media","confidence":0.96,"steps":[{"id":"s1","kind":"integration","target":"downloader.find_media","params":{"query":"naruto","kind":"wallpaper","max_results":5},"depends_on":[],"bind_as":"media","parallel":false,"goal":"Récupérer 5 liens directs d'images Naruto","expected_output":"Liste de 5 URLs vérifiables"},{"id":"s2","kind":"integration","target":"downloader.download_file","params":{"from_ref":"$media.results[:5]","subdir":"Naruto"},"depends_on":["s1"],"bind_as":"downloads","parallel":true,"goal":"Créer le dossier Naruto si absent et télécharger les 5 images dedans","expected_output":"Chemins locaux vérifiés dans ~/Téléchargements/Naruto"}]}
+  -> {"rewritten_request":"Trouver 5 fonds d'écran de Naruto puis les télécharger dans ~/Téléchargements/Naruto","target_scope":"external_web","freshness":"evergreen","source_profile":"media","confidence":0.96,"steps":[{"id":"s1","kind":"integration","target":"downloader.find_media","params":{"query":"naruto","kind":"wallpaper","max_results":5},"depends_on":[],"bind_as":"media","parallel":false,"goal":"Récupérer 5 liens directs d'images Naruto","expected_output":"Liste de 5 URLs vérifiables"},{"id":"s2","kind":"integration","target":"downloader.download_file","params":{"from_ref":"$media.results[:5]","subdir":"Naruto"},"depends_on":["s1"],"bind_as":"downloads","parallel":true,"goal":"Créer le dossier Naruto si absent et télécharger les 5 images dedans","expected_output":"Chemins locaux vérifiés dans ~/Téléchargements/Naruto"}]}
 - Prompt: "fait une recherche profond sur le noyau linux 7.0"
   -> {"rewritten_request":"Faire une recherche approfondie sur les nouveautés et l'état du noyau Linux 7.0","target_scope":"external_web","freshness":"recent","source_profile":"news_web","confidence":0.96,"steps":[{"id":"s1","kind":"integration","target":"deep_research.search","params":{"queries":["noyau Linux 7.0 nouveautés","Linux kernel 7.0 release features"],"freshness":"recent","source_profile":"news_web","max_sources":6,"read_top":3},"depends_on":[],"bind_as":"search","parallel":false,"goal":"Trouver des sources récentes fiables sur Linux 7.0","expected_output":"Faits datés et sources vérifiées"}]}
 - Prompt: "quel noyau linux j'utilise sur mon pc"
   -> {"rewritten_request":"Identifier la version du noyau Linux installée sur le PC local","target_scope":"local_machine","freshness":"evergreen","source_profile":"local","confidence":0.95,"steps":[{"id":"s1","kind":"agent","target":"investigator","params":{"goal":"Vérifier la version locale du noyau Linux (uname -a)"},"depends_on":[],"bind_as":"local_info","parallel":false,"goal":"Lire la version locale du noyau","expected_output":"Sortie uname vérifiée"}]}
+- Prompt: "bonjour ça va ?"
+  -> {"rewritten_request":"Saluer l'utilisateur","target_scope":"chat","freshness":"evergreen","source_profile":"general_web","confidence":0.98,"steps":[{"id":"s1","kind":"reply","target":"reply","params":{},"depends_on":[],"bind_as":"","parallel":false,"goal":"Répondre poliment","expected_output":"Salutation courte"}]}
 """
 
 
@@ -180,7 +206,7 @@ def _extract_text(resp: Any) -> str:
     if isinstance(resp, str):
         return resp
     if isinstance(resp, dict):
-        for k in ("content", "text", "reply", "output"):
+        for k in ("text", "content", "reply", "output"):
             if resp.get(k):
                 return str(resp[k])
         choices = resp.get("choices")
@@ -188,63 +214,39 @@ def _extract_text(resp: Any) -> str:
             msg = (choices[0] or {}).get("message") or {}
             return str(msg.get("content") or (choices[0] or {}).get("text") or "")
         return ""
-    for attr in ("content", "text", "reply", "output"):
+    for attr in ("text", "content", "reply", "output"):
         v = getattr(resp, attr, None)
         if isinstance(v, str) and v.strip():
             return v
     return str(resp)
 
 
-def _call_gateway(gw: Any, system_prompt: str, user_prompt: str, *, max_tokens: int = 1100) -> str:
+def call_gateway_complete(
+    gw: Any,
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    max_tokens: int = 1100,
+    json_mode: bool = True,
+    tags: dict[str, Any] | None = None,
+) -> str:
     if gw is None:
         raise RuntimeError("Aucune gateway LLM disponible")
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
-
-    for method_name in ("chat", "complete", "generate", "invoke", "call"):
-        fn = getattr(gw, method_name, None)
-        if not callable(fn):
-            continue
-        try:
-            sig = inspect.signature(fn)
-            params = sig.parameters
-            kwargs: dict[str, Any] = {}
-            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-
-            if "messages" in params:
-                kwargs["messages"] = messages
-            elif "system" in params and "prompt" in params:
-                kwargs["system"] = system_prompt
-                kwargs["prompt"] = user_prompt
-            elif "system_prompt" in params and "user_prompt" in params:
-                kwargs["system_prompt"] = system_prompt
-                kwargs["user_prompt"] = user_prompt
-            elif "prompt" in params:
-                kwargs["prompt"] = f"{system_prompt}\n\n---\n\n{user_prompt}"
-            else:
-                txt = _extract_text(fn(messages))
-                if txt:
-                    return txt
-                continue
-
-            if "temperature" in params or has_varkw:
-                kwargs["temperature"] = 0.0
-            if "max_tokens" in params or has_varkw:
-                kwargs["max_tokens"] = max_tokens
-            if "response_format" in params:
-                kwargs["response_format"] = {"type": "json_object"}
-            if "reasoning_effort" in params:
-                kwargs["reasoning_effort"] = "medium"
-
-            res = fn(**kwargs)
-            txt = _extract_text(res)
-            if txt.strip():
-                return txt
-        except TypeError:
-            continue
-
+    if callable(getattr(gw, "complete", None)):
+        req = LLMRequest(
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=0.0,
+            json_mode=json_mode,
+            tags=dict(tags or {"agent": "intent_planner"}),
+        )
+        return _extract_text(gw.complete(req))
+    if callable(getattr(gw, "chat", None)):
+        return _extract_text(gw.chat(messages, temperature=0.0, max_tokens=max_tokens))
     if callable(gw):
         return _extract_text(gw(messages))
     raise RuntimeError(f"API gateway non reconnue: {type(gw).__name__}")
@@ -263,9 +265,8 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
         pass
     start = s.find("{")
     if start == -1:
-        raise ValueError("Aucun objet JSON trouvé dans la réponse LLM")
-    decoder = json.JSONDecoder()
-    obj, _end = decoder.raw_decode(s[start:])
+        raise ValueError(f"Aucun objet JSON trouvé dans la réponse LLM ({s[:120]!r})")
+    obj, _end = json.JSONDecoder().raw_decode(s[start:])
     if not isinstance(obj, dict):
         raise ValueError("La racine JSON doit être un objet")
     return obj
@@ -317,6 +318,8 @@ def topological_sort(steps: list[PlannedStep]) -> list[PlannedStep]:
 def validate_plan(raw_obj: dict[str, Any], ctx: ContextSnapshot) -> ExecutionPlan:
     warnings: list[str] = []
     allowed_caps = set(ctx.capabilities)
+    if not allowed_caps and ctx.capability_specs:
+        allowed_caps = {str(c.get("id") or "") for c in ctx.capability_specs if c.get("id")}
 
     rewritten = str(raw_obj.get("rewritten_request") or ctx.raw_prompt).strip()
     scope = str(raw_obj.get("target_scope") or "external_web").strip()
@@ -431,7 +434,6 @@ def validate_plan(raw_obj: dict[str, Any], ctx: ContextSnapshot) -> ExecutionPla
 
 
 def resolve_from_ref(ref: str, bindings: dict[str, Any], session_state: dict[str, Any]) -> list[dict[str, Any]]:
-    """Résout des références comme '$media.results[:5]' ou '$state.last_media_results[:5]'."""
     m = re.match(r"^\$([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z0-9_]+))?(?:\[:(\d+)\])?$", (ref or "").strip())
     if not m:
         return []
@@ -456,11 +458,18 @@ def build_plan_with_llm(
     for attempt in range(2):
         prompt = user_block if attempt == 0 else (
             user_block
-            + f"\n\nATTENTION : ta réponse précédente n'était pas un JSON valide ({last_err}). "
+            + f"\n\nATTENTION : réponse précédente invalide ({last_err}). "
             "Réponds UNIQUEMENT par l'objet JSON strict."
         )
         try:
-            raw_text = _call_gateway(gateway, PLANNER_SYSTEM_PROMPT, prompt, max_tokens=1100)
+            raw_text = call_gateway_complete(
+                gateway,
+                PLANNER_SYSTEM_PROMPT,
+                prompt,
+                max_tokens=1100,
+                json_mode=True,
+                tags={"agent": "intent_planner", "attempt": attempt + 1},
+            )
             obj = _extract_json_object(raw_text)
             plan = validate_plan(obj, ctx)
             plan.raw_model = model_label or type(gateway).__name__
@@ -475,5 +484,6 @@ def build_plan_with_llm(
         confidence=0.0,
         steps=[],
         fallback_used=True,
+        error=str(last_err or "erreur inconnue"),
         warnings=[f"Fallback LLM planner: {last_err}"],
     )
