@@ -8,6 +8,11 @@ import time
 import uuid
 from typing import Any, Callable
 
+from pilote.agents.browser import plan_browser_action
+from pilote.agents.browser_driver import execute_browser_task
+from pilote.integrations import ExecutionManager, build_default_registry
+from pilote.integrations.contracts import IntegrationTask
+from pilote.integrations.planner import Phase3Planner
 from pilote.agents.orchestrator import (
     _CANCEL_WORDS,
     _CONFIRM_WORDS,
@@ -183,6 +188,13 @@ def _describe_real_task(t: dict[str, Any]) -> str:
     if act == "run_command":
         return _summarize_command_success(str(params.get("command") or ""), stdout) + suffix
     if ag == "browser":
+        if act == "browser_task":
+            note = str(claimed.get("note") or "").strip()
+            if note:
+                return note
+            urls = claimed.get("opened_urls") or claimed.get("action_urls") or []
+            if urls:
+                return f"page(s) ouverte(s) : {', '.join(str(u) for u in urls)} ; validation manuelle requise"
         return f"tâche navigateur effectuée{suffix}"
     return f"action effectuée{suffix}"
 
@@ -204,12 +216,19 @@ class RealEcosystemRunner:
         self.verified_results: list[dict[str, Any]] = []
         self.pending_confirmation: dict[str, Any] | None = None
         self.pending_needs_info: dict[str, Any] | None = None
+        self.last_browser_site: str | None = None
+        self.last_browser_name: str | None = None
+        self.registry = build_default_registry(open_url_cb=self._open_url_via_engine)
+        self.exec_manager = ExecutionManager(self.registry)
+        self.planner = Phase3Planner(self.registry)
 
     def reset(self) -> None:
         self.history.clear()
         self.verified_results.clear()
         self.pending_confirmation = None
         self.pending_needs_info = None
+        self.last_browser_site = None
+        self.last_browser_name = None
 
     def _gw(self, role: str) -> _TrackingGateway | None:
         raw_gw = self.gateways.get(role)
@@ -304,6 +323,54 @@ class RealEcosystemRunner:
             return {"status": "ok", "output": v.get("stdout", ""), "stderr": v.get("stderr", ""), "dry_run": v.get("dry_run", False)}
         return {"status": "error", "error": v.get("error") or v.get("reason") or f"decision={v['decision']}"}
 
+    def _open_url_via_engine(self, url: str, browser: str | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {"url": url}
+        if browser:
+            params["browser"] = browser
+        resp = self.eng.submit("open_url", params, task_id=str(uuid.uuid4()))
+        v = interpret_engine_response(resp)
+        if v["status"] == "success":
+            self.last_browser_site = url
+            if browser:
+                self.last_browser_name = browser
+            return {"status": "ok", "stdout": v.get("stdout", ""), "dry_run": v.get("dry_run", False)}
+        return {"status": "error", "error": v.get("error") or f"decision={v['decision']}"}
+
+    def _run_browser_task_exec(
+        self,
+        request_id: str,
+        tid: str,
+        plan: dict[str, Any],
+        events: list[dict[str, Any]],
+        results: list[dict[str, Any]],
+        statuses: dict[str, str],
+    ) -> None:
+        t0 = time.perf_counter()
+        drv = execute_browser_task(plan, open_url_cb=self._open_url_via_engine)
+        dur = int((time.perf_counter() - t0) * 1000)
+        st = "success" if drv.get("status") == "success" else "failed"
+        rdict = {
+            "request_id": request_id,
+            "task_id": tid,
+            "agent": "browser",
+            "status": st,
+            "claimed_by_agent": {
+                **plan,
+                **drv,
+                "action": "browser_task",
+                "dry_run": False,
+            },
+            "verified_by_system": True,
+            "objective_reached": st == "success" and not drv.get("manual_step_required", False),
+            "error": drv.get("error") if st != "success" else None,
+            "duration_ms": dur,
+            "model_used": "browser + pilote-engine (réel)",
+        }
+        results.append(rdict)
+        statuses[tid] = st
+        self._remember(rdict)
+        self._emit(events, "completed", "browser", "runner", tid, f"browser_task -> {st}", model="browser + pilote-engine (réel)", duration_ms=dur)
+
     def _finalize_task(
         self,
         request_id: str,
@@ -342,6 +409,11 @@ class RealEcosystemRunner:
         results.append(rdict)
         statuses[tid] = st
         self._remember(rdict)
+        if action == "open_url" and st == "success":
+            if params.get("url"):
+                self.last_browser_site = str(params["url"])
+            if params.get("browser"):
+                self.last_browser_name = str(params["browser"])
         self._emit(events, "completed", agent, "runner", tid, f"{action} -> {st}", model="pilote-engine (réel)", duration_ms=dur_ms)
 
         # Handoff automatique vers repair sur vrai échec (exit_code != 0 / stderr)
@@ -508,13 +580,78 @@ class RealEcosystemRunner:
                 self._finalize_task(request_id, tid, agent, action, params, verdict, dur, events, results, statuses)
                 continue
 
-            # Action navigateur interactive non cataloguée côté moteur (ex: browser_task Playwright)
+            # Tâche navigateur interactive : planification sûre + confirmation humaine + ouverture réelle
+            if agent == "browser" and action == "browser_task":
+                enriched = dict(params)
+                if not enriched.get("site") and self.last_browser_site:
+                    enriched["site"] = self.last_browser_site
+                if not enriched.get("browser") and self.last_browser_name:
+                    enriched["browser"] = self.last_browser_name
+                goal = str(enriched.get("goal") or "").strip()
+                plan = plan_browser_action("browser_task", enriched, original_text=goal)
+                if "needs_info" in plan:
+                    ni = plan["needs_info"]
+                    self.pending_needs_info = {"original_text": goal, "needs_info": ni}
+                    self._emit(events, "needs_info", "browser", "user", tid, ni.get("question", ""))
+                    return self._envelope(request_id, "needs_info", str(ni.get("question", "Précisez la tâche navigateur.")), results, events, started_at, pending=ni)
+                if plan.get("blocked"):
+                    blocked = {
+                        "request_id": request_id,
+                        "task_id": tid,
+                        "agent": "browser",
+                        "status": "blocked",
+                        "claimed_by_agent": plan,
+                        "verified_by_system": True,
+                        "objective_reached": False,
+                        "error": plan.get("error"),
+                    }
+                    results.append(blocked)
+                    statuses[tid] = "blocked"
+                    self._remember(blocked)
+                    self._emit(events, "blocked", "browser", "runner", tid, str(plan.get("error") or "bloqué"))
+                    continue
+                if plan.get("requires_confirmation"):
+                    urls_preview = ", ".join(plan.get("action_urls") or [])
+                    target_info = f" ({urls_preview})" if urls_preview else ""
+                    bname = f" dans {plan['browser']}" if plan.get("browser") else ""
+                    q = (
+                        f"Confirmation requise pour [browser] « {plan['goal']} »"
+                        f"{bname}{target_info} — aucun mot de passe ne sera manipulé. Confirmer ? (oui / non)"
+                    )
+                    self.pending_confirmation = {
+                        "kind": "browser_task",
+                        "request_id": request_id,
+                        "task_id": tid,
+                        "agent": "browser",
+                        "action": "browser_task",
+                        "params": enriched,
+                        "plan": plan,
+                        "remaining_queue": ordered[idx + 1 :],
+                        "chat_text": chat_text,
+                        "context": context,
+                        "done_results": results,
+                        "status_by_id": statuses,
+                    }
+                    self._emit(events, "awaiting_confirmation", "browser", "user", tid, q, model="browser (garde-fou humain)")
+                    return self._envelope(
+                        request_id,
+                        "awaiting_confirmation",
+                        q,
+                        results,
+                        events,
+                        started_at,
+                        pending={"kind": "browser_confirmation", "task_id": tid, "question": q},
+                    )
+                self._run_browser_task_exec(request_id, tid, plan, events, results, statuses)
+                continue
+
+            # Autre action non cataloguée
             skipped = {
                 "request_id": request_id,
                 "task_id": tid,
                 "agent": agent,
                 "status": "skipped",
-                "claimed_by_agent": {"action": action, "params": params, "reason": "Exécuteur Playwright pas encore branché en réel"},
+                "claimed_by_agent": {"action": action, "params": params, "reason": "Exécuteur non encore branché en réel"},
                 "verified_by_system": True,
                 "objective_reached": False,
                 "error": f"Action « {action} » non encore branchée en exécution réelle.",
@@ -581,6 +718,172 @@ class RealEcosystemRunner:
             self.history = self.history[-30:]
         return self._envelope(request_id, overall, reply, results, events, started_at)
 
+    @staticmethod
+    def _describe_phase3_result(item: dict[str, Any]) -> str:
+        cap = str(item.get("capability") or item.get("source") or "moteur")
+        st = str(item.get("status") or "error")
+        data = item.get("data") if isinstance(item.get("data"), dict) else {}
+        err = item.get("error") if isinstance(item.get("error"), dict) else {}
+        if st == "blocked":
+            return f"action bloquée par sécurité ({err.get('message') or 'interdit'})"
+        if st == "needs_info":
+            return str(err.get("message") or "précisions nécessaires")
+        if st == "pending":
+            if data.get("search_url"):
+                return f"clé API non configurée ; lien de recherche prêt : {data['search_url']}"
+            return str(err.get("message") or "confirmation requise")
+        if st != "success":
+            return f"échec ({err.get('message') or 'erreur moteur'})"
+        if cap == "browser.inspect_session":
+            sess = data.get("session") if isinstance(data.get("session"), dict) else {}
+            state = sess.get("state", "unknown")
+            if state == "authenticated":
+                return f"session active détectée sur {data.get('website') or 'le site'}"
+            if state == "login_required":
+                return f"aucune session active sur {data.get('website') or 'le site'} (connexion requise)"
+            if state == "human_verification_required":
+                return "vérification humaine (CAPTCHA ou 2FA) requise sur la page"
+            return f"état de session indéterminé sur {data.get('website') or 'la page'}"
+        if cap == "browser.inspect_page":
+            return f"page inspectée : « {data.get('title') or data.get('url') or ''} » ({len(data.get('buttons') or [])} bouton(s), {len(data.get('links') or [])} lien(s))"
+        if cap == "browser.list_tabs":
+            tabs = data.get("tabs") or []
+            return f"{len(tabs)} onglet(s) ouvert(s)" + (f" ({', '.join(t.get('title') or t.get('url') or '' for t in tabs[:5])})" if tabs else "")
+        if cap == "browser.switch_account":
+            urls = ", ".join(data.get("opened_urls") or [])
+            mode_lbl = "dans l'onglet actif" if data.get("mode") == "cdp" else f"dans {data.get('browser') or 'le navigateur'}"
+            return f"parcours de changement de compte ouvert {mode_lbl} ({urls}) ; finalisez la connexion manuellement (aucun mot de passe manipulé)"
+        if cap == "browser.download":
+            return f"fichier téléchargé et vérifié : {data.get('path')} ({data.get('size_bytes')} octets)"
+        if cap == "browser.open_url":
+            return f"page {data.get('url') or ''} ouverte" + (f" ({data.get('title')})" if data.get("title") else "")
+        if cap == "github.search_repositories":
+            repos = data.get("repositories") or []
+            names = ", ".join(f"{r.get('full_name')} ({r.get('stars')}★)" for r in repos[:5])
+            return f"{len(repos)} dépôt(s) GitHub trouvé(s) : {names}" if repos else "aucun dépôt trouvé"
+        if cap == "github.list_issues":
+            issues = data.get("issues") or []
+            return f"{len(issues)} issue(s) ouverte(s) sur {data.get('repo')}"
+        if cap == "whatsapp.prepare_message" or cap == "whatsapp.send_message":
+            return f"brouillon WhatsApp préparé (non envoyé) pour {data.get('recipient')} : {data.get('wa_url')}"
+        if cap == "spotify.current_track":
+            return f"en lecture sur Spotify : {data.get('track')}"
+        if cap == "youtube.search_videos":
+            vids = data.get("videos") or []
+            return f"{len(vids)} vidéo(s) YouTube trouvée(s)"
+        return "action effectuée"
+
+    def _execute_phase3(
+        self,
+        request_id: str,
+        raw: str,
+        tasks: list[IntegrationTask],
+        *,
+        events: list[dict[str, Any]],
+        done_items: list[dict[str, Any]] | None = None,
+        started: float,
+    ) -> dict[str, Any]:
+        prior_items = list(done_items or [])
+        completed_ids = {
+            str(it.get("task_id"))
+            for it in prior_items
+            if it.get("task_id") and it.get("status") == "success"
+        }
+        t0 = time.perf_counter()
+        out = self.exec_manager.execute_plan(tasks, completed_ids=completed_ids)
+        dur = int((time.perf_counter() - t0) * 1000)
+        all_items = prior_items + list(out.get("results") or [])
+
+        # Mémoriser le site/navigateur actif depuis BrowserEngine
+        br_eng = self.registry.get_engine("browser")
+        if br_eng is not None:
+            if getattr(br_eng, "last_site", None):
+                self.last_browser_site = br_eng.last_site
+            if getattr(br_eng, "last_browser", None):
+                self.last_browser_name = br_eng.last_browser
+
+        for item in out.get("results") or []:
+            self._emit(
+                events,
+                "completed" if item.get("status") == "success" else str(item.get("status")),
+                "execution_manager",
+                str(item.get("source") or "engine"),
+                str(item.get("task_id") or "p3"),
+                f"{item.get('capability')} -> {item.get('status')}",
+                model=f"phase3/{item.get('source')}",
+                duration_ms=dur,
+            )
+
+        if out.get("status") == "pending" and out.get("pending_task"):
+            pt = out["pending_task"]
+            cap_id = f"{pt['engine']}.{pt['task']}"
+            params = pt.get("params") or {}
+            extra_info = ""
+            if cap_id == "browser.switch_account":
+                from pilote.agents.browser import resolve_action_urls
+                urls_prev = resolve_action_urls(str(params.get("goal") or raw), str(params.get("site") or self.last_browser_site or ""))
+                if urls_prev:
+                    extra_info = f" -> {', '.join(urls_prev)}"
+            q = f"Confirmation requise pour [{cap_id}] ({params}){extra_info}. Aucun mot de passe ne sera manipulé. Confirmer ? (oui / non)"
+            self.pending_confirmation = {
+                "kind": "phase3_task",
+                "request_id": request_id,
+                "task_id": str(pt.get("task_id") or "p3"),
+                "pending_task": pt,
+                "remaining_tasks": list(out.get("remaining_tasks") or []),
+                "done_results": [it for it in all_items if not (it.get("task_id") == pt.get("task_id") and it.get("status") == "pending")],
+                "chat_text": raw,
+            }
+            self._emit(events, "awaiting_confirmation", "execution_manager", "user", str(pt.get("task_id") or "p3"), q, model="phase3-guard")
+            return self._envelope(request_id, "awaiting_confirmation", q, all_items, events, started, pending={"kind": "phase3_confirmation", "task": pt})
+
+        # Synthèse unique et honnête (sans doublon ni secrets)
+        parts = [self._describe_phase3_result(it) for it in all_items]
+        fallback_reply = ("; ".join(parts).capitalize() + ".") if parts else "Traitement terminé."
+        reply = fallback_reply
+        lang_gw = self._gw("language")
+        if lang_gw is not None and parts:
+            prompt = (
+                f"Résume naturellement en français (1 à 3 phrases courtes, sans markdown) le résultat vérifié suivant : "
+                f"{' ; '.join(parts)}. Ne prétends jamais qu'un message est envoyé ou qu'un compte est connecté si le résultat indique une action manuelle."
+            )
+            t_l = time.perf_counter()
+            lresp = run_agent("language", prompt, context={"history": list(self.history), "verified_results": list(self.verified_results)}, gateway=lang_gw, offline=False)
+            l_dur = int((time.perf_counter() - t_l) * 1000)
+            l_txt = str((lresp.to_protocol_dict().get("claimed_by_agent") or {}).get("text") or "").strip()
+            if l_txt and not l_txt.startswith("Je n'arrive pas à joindre") and not l_txt.startswith("Je n'ai exécuté aucune action"):
+                reply = l_txt
+            self._emit(events, "completed", "language", "runner", "t_lang", "success", model=self._model_label(lang_gw, fallback="language"), duration_ms=l_dur)
+
+        status_map = {"success": "success", "error": "failed", "blocked": "blocked", "needs_info": "needs_info", "pending": "success"}
+        overall = status_map.get(str(out.get("status")), "success")
+        self.history.append({"role": "user", "content": raw})
+        self.history.append({"role": "assistant", "content": reply})
+        if len(self.history) > 30:
+            self.history = self.history[-30:]
+        return self._envelope(request_id, overall, reply, all_items, events, started)
+
+    def _resume_phase3(
+        self,
+        pend: dict[str, Any],
+        *,
+        yes: bool,
+        raw: str,
+        events: list[dict[str, Any]],
+        started: float,
+    ) -> dict[str, Any]:
+        pt_dict = dict(pend["pending_task"])
+        rem = [IntegrationTask(**t) for t in (pend.get("remaining_tasks") or [])]
+        done = list(pend.get("done_results") or [])
+        if not yes:
+            self._emit(events, "cancelled", "user", "phase3", str(pt_dict.get("task_id") or "p3"), raw)
+            cancelled = {"task_id": pt_dict.get("task_id"), "capability": f"{pt_dict['engine']}.{pt_dict['task']}", "status": "blocked", "source": pt_dict["engine"], "error": {"code": "user_cancelled", "message": "Refusé par l'utilisateur."}}
+            done.append(cancelled)
+            return self._envelope(pend["request_id"], "success", "Action annulée à votre demande.", done, events, started)
+        self._emit(events, "confirmed", "user", "phase3", str(pt_dict.get("task_id") or "p3"), raw)
+        confirmed = IntegrationTask(**{**pt_dict, "confirmed": True})
+        return self._execute_phase3(pend["request_id"], str(pend.get("chat_text") or ""), [confirmed, *rem], events=events, done_items=done, started=started)
+
     def handle(self, user_text: str, *, context: dict[str, Any] | None = None) -> dict[str, Any]:
         started = time.perf_counter()
         raw = (user_text or "").strip()
@@ -603,29 +906,50 @@ class RealEcosystemRunner:
             if low in _CONFIRM_WORDS or low in _CANCEL_WORDS:
                 yes = low in _CONFIRM_WORDS
                 self.pending_confirmation = None
-                self._emit(events, "confirmed" if yes else "cancelled", "user", "pilote-engine", pend["task_id"], raw)
                 results = list(pend.get("done_results") or [])
                 statuses = dict(pend.get("status_by_id") or {})
-                t0 = time.perf_counter()
-                resp = self.eng.confirm(pend["confirmation_id"], yes=yes)
-                dur = int((time.perf_counter() - t0) * 1000)
-                if yes:
-                    verdict = interpret_engine_response(resp)
-                    self._finalize_task(pend["request_id"], pend["task_id"], pend["agent"], pend["action"], pend["params"], verdict, dur, events, results, statuses)
+                if pend.get("kind") == "phase3_task":
+                    return self._resume_phase3(pend, yes=yes, raw=raw, events=events, started=started)
+                if pend.get("kind") == "browser_task":
+                    self._emit(events, "confirmed" if yes else "cancelled", "user", "browser", pend["task_id"], raw)
+                    if yes:
+                        self._run_browser_task_exec(pend["request_id"], pend["task_id"], pend["plan"], events, results, statuses)
+                    else:
+                        cancelled = {
+                            "request_id": pend["request_id"],
+                            "task_id": pend["task_id"],
+                            "agent": "browser",
+                            "status": "cancelled",
+                            "claimed_by_agent": {"action": "browser_task", "params": pend["params"]},
+                            "verified_by_system": True,
+                            "objective_reached": False,
+                            "error": "Refusé par l'utilisateur.",
+                        }
+                        results.append(cancelled)
+                        statuses[pend["task_id"]] = "cancelled"
+                        self._remember(cancelled)
                 else:
-                    cancelled = {
-                        "request_id": pend["request_id"],
-                        "task_id": pend["task_id"],
-                        "agent": pend["agent"],
-                        "status": "cancelled",
-                        "claimed_by_agent": {"action": pend["action"], "params": pend["params"]},
-                        "verified_by_system": True,
-                        "objective_reached": False,
-                        "error": "Refusé par l'utilisateur.",
-                    }
-                    results.append(cancelled)
-                    statuses[pend["task_id"]] = "cancelled"
-                    self._remember(cancelled)
+                    self._emit(events, "confirmed" if yes else "cancelled", "user", "pilote-engine", pend["task_id"], raw)
+                    t0 = time.perf_counter()
+                    resp = self.eng.confirm(pend["confirmation_id"], yes=yes)
+                    dur = int((time.perf_counter() - t0) * 1000)
+                    if yes:
+                        verdict = interpret_engine_response(resp)
+                        self._finalize_task(pend["request_id"], pend["task_id"], pend["agent"], pend["action"], pend["params"], verdict, dur, events, results, statuses)
+                    else:
+                        cancelled = {
+                            "request_id": pend["request_id"],
+                            "task_id": pend["task_id"],
+                            "agent": pend["agent"],
+                            "status": "cancelled",
+                            "claimed_by_agent": {"action": pend["action"], "params": pend["params"]},
+                            "verified_by_system": True,
+                            "objective_reached": False,
+                            "error": "Refusé par l'utilisateur.",
+                        }
+                        results.append(cancelled)
+                        statuses[pend["task_id"]] = "cancelled"
+                        self._remember(cancelled)
                 return self._run_plan(
                     pend["request_id"],
                     list(pend.get("remaining_queue") or []),
@@ -637,9 +961,11 @@ class RealEcosystemRunner:
                     started_at=started,
                 )
             # Autre message : refuse proprement l'ancienne confirmation et traite la nouvelle demande
-            self.eng.confirm(pend["confirmation_id"], yes=False)
+            if pend.get("kind") not in ("browser_task", "phase3_task") and pend.get("confirmation_id"):
+                self.eng.confirm(pend["confirmation_id"], yes=False)
             self.pending_confirmation = None
-            self._emit(events, "cancelled", "runner", "pilote-engine", pend["task_id"], "Remplacé par une nouvelle demande")
+            src_to = "phase3" if pend.get("kind") == "phase3_task" else ("browser" if pend.get("kind") == "browser_task" else "pilote-engine")
+            self._emit(events, "cancelled", "runner", src_to, pend["task_id"], "Remplacé par une nouvelle demande")
 
         if self.pending_needs_info is not None:
             pend = self.pending_needs_info
@@ -662,6 +988,13 @@ class RealEcosystemRunner:
                     raw = _EMAIL_TRUNC_RE.sub(raw, orig)
             elif orig:
                 raw = f"{orig} (précision utilisateur : {raw})"
+
+        # Phase 3 : Planner consultable par capacités (browser avancé, YouTube, Spotify, WhatsApp, GitHub)
+        p3_tasks = self.planner.plan(raw, last_site=self.last_browser_site, last_browser=self.last_browser_name)
+        if p3_tasks:
+            caps = ", ".join(t.capability_id() for t in p3_tasks)
+            self._emit(events, "planned", "planner", "execution_manager", p3_tasks[0].task_id, f"[{caps}]", model="phase3-planner")
+            return self._execute_phase3(request_id, raw, p3_tasks, events=events, started=started)
 
         self._emit(events, "received", "user", "classifier", "t0", raw[:120])
         cls_gw = self._gw("classifier")
