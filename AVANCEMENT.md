@@ -16,6 +16,10 @@ Python comprend et planifie, Rust exécute sous contrôle du Garde. Trois piles 
 
 Contrats : 14 exemples JSON validés sur 14 (`tools/validate_examples.py`).
 
+## Conformité au cahier des charges
+
+Matrice complète dans `docs/CONFORMITE.md`. Appliqué le 2026-12-24 : refus par défaut des actions inconnues dans le Garde V1, déplacement d'un fichier en confirmation, résultats d'outils normalisés (`status`, `operation_id`, `duration_ms`, `verification`), protocole worker versionné. Reste ouvert : exécution de l'argv résolu par le Garde, contrôle des chemins à l'accès, documents PDF/DOCX, outils système ciblés.
+
 ## Flux V1
 
 `nexora-core` lit la phrase, demande un plan JSON au worker Python, l'ordonnanceur Rust exécute les sous-tâches, le Garde décide Autoriser / Confirmer / Bloquer, Python rédige la réponse. Sans `--execute`, tout est simulé.
@@ -29,7 +33,7 @@ Depuis 6e9d6ab, `config/models.toml` place DeepSeek (`deepseek-v4-pro`) en premi
 | Problème | Correction |
 | --- | --- |
 | V1 : `terminal.run_command` exécute la chaîne brute (`shell=True`), pas l'argv analysé par le Garde | Exécuter l'argv validé par le Garde |
-| `PermissionGuard` : `_ => Allow` par défaut (launch_app, move_file, download, set_wallpaper...) | Refus par défaut ou évaluation par le Garde |
+| ~~`PermissionGuard` : `_ => Allow` par défaut~~ | Corrigé : refus par défaut + liste `SAFE_ACTIONS` |
 | `pilote-guard` en double (`rust/` et `core-rust/`) | Une seule source |
 | `shared/protocols/` diffère de `protocols/` ; deux arbres C++ vision ; `core/*` = READMEs ; `core/planner/planning_loop.rs` hors crate | Nettoyer ou documenter |
 | `pytest agents` : tous les fichiers `agent.py` ont le même nom de module | Corrigé : `tools/test_agents.sh` (un processus par agent), ajouté à `dev.sh check` |

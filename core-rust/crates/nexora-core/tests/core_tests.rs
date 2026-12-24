@@ -26,7 +26,7 @@ impl ToolExecutor for FakeExecutor {
     }
 }
 
-fn guard() -> PermissionGuard { PermissionGuard::from_toml("[folders]\n[commands]\n[apps]\n").unwrap() }
+fn guard() -> PermissionGuard { PermissionGuard::from_toml("[folders]\n[commands]\n[apps]\n").unwrap().with_extra_allowed(&["media.play_video", "system.fail_hard", "noop", "x", "y"]) }
 
 #[test]
 fn detects_dependency_cycle() {
@@ -69,4 +69,13 @@ fn passes_data_checks_condition_and_isolates_failure() {
     assert_eq!(report.tasks[2].status, "failed");
     assert_eq!(report.tasks[2].subtasks[1].status.as_str(), "blocked");
     Database::open_in_memory().unwrap().save_report("test", &report).unwrap();
+}
+
+#[test]
+fn unknown_actions_are_blocked_by_default() {
+    use nexora_core::tools::permissions::PermissionOutcome;
+    let g = PermissionGuard::from_toml("[folders]\n[commands]\n[apps]\n").unwrap();
+    assert!(matches!(g.check("system.format_disk", &json!({})), PermissionOutcome::Block(_)));
+    assert!(matches!(g.check("system.find_files", &json!({})), PermissionOutcome::Allow));
+    assert!(matches!(g.check("system.move_file", &json!({"src": "/a/b"})), PermissionOutcome::Confirm(_)));
 }
