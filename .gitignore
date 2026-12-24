@@ -24,3 +24,4 @@ storage/history/
 storage/files/
 logs/
 *.db
+*.egg-info/

@@ -2,9 +2,10 @@
 set -e
 cd "$(dirname "$0")/.."
 case "${1:-}" in
-  check)       (cd rust && cargo test -q) && python -m pytest -q && python tools/validate_examples.py ;;
+  check)       (cd rust && cargo test -q) && (cd core-rust && cargo test -q) && PYTHONPATH=python/src:intelligence-python/src python -m pytest -q && tools/test_agents.sh && python tools/validate_examples.py ;;
   test-rust)   (cd rust && cargo test) ;;
   test-py)     python -m pytest -q ;;
+  test-agents) tools/test_agents.sh ;;
   schemas)     python tools/validate_examples.py ;;
   agents)      python -m pilote.agents.standalone --list ;;
   test-agent)     python -m pytest "agents/${2:?usage: tools/dev.sh test-agent <nom>}/test_agent.py" -q ;;
