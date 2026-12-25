@@ -18,6 +18,12 @@ pub const SAFE_ACTIONS: &[&str] = &[
     "system.list_installed_apps", "browser.web_search", "browser.youtube_search",
     "browser.smart_search", "browser.research", "browser.download",
     "documents.read_csv_summary", "development.git_status",
+    // Phase 2-4 : lecture seule
+    "documents.read", "documents.search_content", "files.duplicate_search",
+    "system.battery", "system.storage", "system.process_list", "system.service_list",
+    "system.service_status", "system.log_search", "system.window_list",
+    "network.status", "bluetooth.status", "audio.status",
+    "python.environment_list", "python.package_check",
 ];
 
 pub struct PermissionGuard {
@@ -30,6 +36,16 @@ impl PermissionGuard {
         let catalog = Catalog::from_toml_str(toml_str)
             .map_err(|e| format!("Catalogue pilote-guard invalide: {e}"))?;
         Ok(Self { catalog, extra_allowed: Vec::new() })
+    }
+
+    /// Commande exactement approuvée par le Garde (programme, arguments, détaché).
+    /// C'est ce qui sera exécuté : jamais la chaîne brute du modèle.
+    pub fn resolve_command(&self, params: &Value) -> Option<(String, Vec<String>, bool)> {
+        let cmd = params.get("command").and_then(Value::as_str).unwrap_or("");
+        match evaluate_free(cmd) {
+            Decision::Allow(r) | Decision::Confirm(r, _) => Some((r.program, r.args, r.detached)),
+            Decision::Block(_) => None,
+        }
     }
 
     /// Autorise explicitement des actions supplémentaires (tests, extensions).
@@ -77,6 +93,29 @@ impl PermissionGuard {
                     format!("les éléments de la corbeille contenant '{pat}'")
                 };
                 return PermissionOutcome::Confirm(format!("restauration de {desc}"));
+            }
+            "system.run_script" => {
+                let interp = params.get("interpreter").and_then(Value::as_str).unwrap_or("bash");
+                if !matches!(interp, "bash" | "sh" | "python3") {
+                    return PermissionOutcome::Block(format!("interpréteur non autorisé : {interp}"));
+                }
+                let body = params.get("script").and_then(Value::as_str).unwrap_or("");
+                let low = body.to_lowercase();
+                for bad in ["rm -rf /", "mkfs", ".ssh", "/etc/shadow", "dd if=", ":(){"] {
+                    if low.contains(bad) {
+                        return PermissionOutcome::Block(format!("motif interdit dans le script : {bad}"));
+                    }
+                }
+                return PermissionOutcome::Confirm(format!("exécution d'un script {interp} ({} lignes)", body.lines().count()));
+            }
+            "system.process_action" => {
+                let pid = params.get("pid").map(|v| v.to_string()).unwrap_or_default();
+                let sig = params.get("signal").and_then(Value::as_str).unwrap_or("TERM");
+                return PermissionOutcome::Confirm(format!("signal {sig} au processus {pid}"));
+            }
+            "app.close" => {
+                let app = params.get("app").and_then(Value::as_str).unwrap_or("?");
+                return PermissionOutcome::Confirm(format!("fermeture de l'application {app}"));
             }
             "system.delete_file" | "system.install_package" | "system.run_sudo" => {
                 return PermissionOutcome::Confirm(format!("Action sensible : {action}"));

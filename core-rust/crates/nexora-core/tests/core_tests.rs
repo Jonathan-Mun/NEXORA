@@ -79,3 +79,31 @@ fn unknown_actions_are_blocked_by_default() {
     assert!(matches!(g.check("system.find_files", &json!({})), PermissionOutcome::Allow));
     assert!(matches!(g.check("system.move_file", &json!({"src": "/a/b"})), PermissionOutcome::Confirm(_)));
 }
+
+#[test]
+fn guard_resolves_exact_argv_and_blocks_unresolvable() {
+    let g = PermissionGuard::from_toml("[folders]\n[commands]\n[apps]\n").unwrap();
+    let (prog, args, _) = g.resolve_command(&json!({"command": "echo bonjour"})).expect("résolu");
+    assert_eq!(prog, "echo");
+    assert_eq!(args, vec!["bonjour".to_string()]);
+    // enchaînement : le Garde ré-émet un script entièrement quoté via /bin/sh -c
+    let (prog, args, _) = g.resolve_command(&json!({"command": "echo a | wc -c"})).expect("pipeline résolu");
+    assert_eq!(prog, "/bin/sh");
+    assert_eq!(args[0], "-c");
+    assert!(g.resolve_command(&json!({"command": "echo $(whoami)"})).is_none());
+    assert!(g.resolve_command(&json!({"command": ""})).is_none());
+}
+
+#[test]
+fn scripts_processes_and_app_close_need_confirmation() {
+    use nexora_core::tools::permissions::PermissionOutcome;
+    let g = PermissionGuard::from_toml("[folders]\n[commands]\n[apps]\n").unwrap();
+    assert!(matches!(g.check("system.run_script", &json!({"interpreter": "bash", "script": "echo ok"})), PermissionOutcome::Confirm(_)));
+    assert!(matches!(g.check("system.run_script", &json!({"interpreter": "perl", "script": "x"})), PermissionOutcome::Block(_)));
+    assert!(matches!(g.check("system.run_script", &json!({"interpreter": "bash", "script": "rm -rf / --no-preserve-root"})), PermissionOutcome::Block(_)));
+    assert!(matches!(g.check("system.process_action", &json!({"pid": 42})), PermissionOutcome::Confirm(_)));
+    assert!(matches!(g.check("app.close", &json!({"app": "firefox"})), PermissionOutcome::Confirm(_)));
+    for a in ["documents.read", "system.battery", "network.status", "files.duplicate_search"] {
+        assert!(matches!(g.check(a, &json!({})), PermissionOutcome::Allow), "{a}");
+    }
+}

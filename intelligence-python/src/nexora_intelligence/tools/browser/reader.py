@@ -105,6 +105,9 @@ def _source_name_from_url(url: str) -> str:
         return "source web"
 
 
+from nexora_intelligence.tools.browser.untrusted import neutralize as _neutralize_untrusted  # noqa: E402
+
+
 class _ArticleExtractor(HTMLParser):
     """Extracteur de texte principal sans dépendance externe."""
 
@@ -261,6 +264,7 @@ def _fetch_one_article(client: Any, url: str, query: str) -> dict[str, Any] | No
             return None
         extracted = extract_article_text(text)
         excerpt = _select_relevant_excerpt(extracted["paragraphs"], query)
+        excerpt, _injection = _neutralize_untrusted(excerpt or "")
         if not excerpt or len(excerpt) < 40:
             return None
         return {

@@ -144,37 +144,47 @@ def run_command(params: dict[str, Any], dry_run: bool = False) -> dict[str, Any]
     if dry_run:
         return {"ok": True, "data": {"dry_run": True, "command": cmd, "stdout": f"[DRY-RUN] {cmd}"}, "verified": True, "error": None, "recoverable": False}
 
-    try:
-        tokens = shlex.split(cmd)
-    except ValueError as exc:
-        return {"ok": False, "data": {}, "verified": False, "error": f"Commande invalide : {exc}", "recoverable": False}
+    # Autorité du Garde Rust : on n'exécute QUE l'argv qu'il a résolu (jamais la chaîne brute du modèle).
+    resolved = params.get("_resolved")
+    if not isinstance(resolved, dict) or not resolved.get("program"):
+        return {"ok": False, "data": {"command": cmd}, "verified": False,
+                "error": "Commande non approuvée par le Garde (argv résolu absent) : exécution refusée", "recoverable": False}
+    argv = [str(resolved["program"])] + [str(a) for a in (resolved.get("args") or [])]
+    timeout = max(1, min(int(params.get("timeout") or 20), 600))
+    shown = " ".join(shlex.quote(a) for a in argv)
 
-    if tokens and tokens[0] == "sudo":
+    if os.path.basename(argv[0]) == "sudo":
         try:
             with open("/dev/tty", "r+b", buffering=0) as tty:
-                proc = subprocess.run(tokens, stdin=tty, stdout=tty, stderr=tty, timeout=300)
+                proc = subprocess.run(argv, stdin=tty, stdout=tty, stderr=tty, timeout=300)
         except OSError:
             return {"ok": False, "data": {"command": cmd}, "verified": False, "error": "sudo interactif indisponible sans terminal (/dev/tty)", "recoverable": False}
         except subprocess.TimeoutExpired:
             return {"ok": False, "data": {"command": cmd}, "verified": False, "error": "Délai sudo dépassé (300s)", "recoverable": False}
         ok = proc.returncode == 0
-        return {
-            "ok": ok,
-            "data": {"command": cmd, "returncode": proc.returncode, "interactive_tty": True},
-            "verified": ok,
-            "error": None if ok else f"Commande sudo terminée avec le code {proc.returncode}",
-            "recoverable": False,
-        }
+        return {"ok": ok, "data": {"command": cmd, "returncode": proc.returncode, "interactive_tty": True},
+                "verified": ok, "error": None if ok else f"Commande sudo terminée avec le code {proc.returncode}", "recoverable": False}
+
+    if resolved.get("detached"):
+        try:
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as exc:
+            return {"ok": False, "data": {"command": cmd}, "verified": False, "error": f"Lancement impossible : {exc}", "recoverable": False}
+        alive = proc.poll() is None
+        return {"ok": alive, "data": {"command": cmd, "pid": proc.pid, "detached": True},
+                "verified": alive, "error": None if alive else f"Le programme s'est arrêté (code {proc.returncode})", "recoverable": False}
 
     try:
-        proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=20)
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         ok = proc.returncode == 0
         return {
             "ok": ok,
-            "data": {"command": cmd, "returncode": proc.returncode, "stdout": proc.stdout[:4000], "stderr": proc.stderr[:1000]},
+            "data": {"command": cmd, "executed": shown, "returncode": proc.returncode, "stdout": proc.stdout[:4000], "stderr": proc.stderr[:1000]},
             "verified": ok,
             "error": None if ok else (proc.stderr.strip()[:300] or f"code retour {proc.returncode}"),
             "recoverable": False,
         }
+    except FileNotFoundError:
+        return {"ok": False, "data": {"command": cmd}, "verified": False, "error": f"Programme introuvable : {argv[0]}", "recoverable": False}
     except subprocess.TimeoutExpired:
-        return {"ok": False, "data": {}, "verified": False, "error": "Délai d'exécution dépassé (20s)", "recoverable": True}
+        return {"ok": False, "data": {}, "verified": False, "error": f"Délai d'exécution dépassé ({timeout}s)", "recoverable": True}

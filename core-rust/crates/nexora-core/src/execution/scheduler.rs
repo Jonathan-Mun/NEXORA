@@ -198,11 +198,26 @@ fn run_one_subtask(
         }
     }
 
+    // Autorité du Garde : pour une commande libre, on exécute SON argv résolu, pas la chaîne du modèle.
+    let mut exec_input = resolved_input.clone();
+    if s.action == "system.run_command" {
+        match guard.resolve_command(resolved_input) {
+            Some((program, args, detached)) => {
+                if let Some(obj) = exec_input.as_object_mut() {
+                    obj.insert("_resolved".into(), serde_json::json!({"program": program, "args": args, "detached": detached}));
+                }
+            }
+            None => {
+                if let Some(ref wk) = write_key { ctx.release_write(wk); }
+                return (s.id.clone(), SubtaskStatus::Blocked, false, 1, Value::Null, Some("Commande non résolue par le Garde".into()));
+            }
+        }
+    }
     let mut attempts = 0u32;
     let max_retries = s.retry_policy.max_retries.min(5);
     let out = loop {
         attempts += 1;
-        let mut res = executor.execute(&s.action, &s.instruction, resolved_input);
+        let mut res = executor.execute(&s.action, &s.instruction, &exec_input);
         verify_result(&s.action, s.verification.as_deref(), &mut res);
         if res.ok { break (s.id.clone(), SubtaskStatus::Success, res.verified, attempts, res.data, None); }
         if should_retry(attempts - 1, max_retries, &res) { thread::sleep(Duration::from_millis(s.retry_policy.backoff_ms)); continue; }
