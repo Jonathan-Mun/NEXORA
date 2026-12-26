@@ -21,6 +21,19 @@ case "${1:-help}" in
     shift || true
     "$ROOT/core-rust/target/debug/nexora-core" --execute --show-events "$@"
     ;;
+  # NEXORA_V4_CLI
+  v4|run-v4)
+    shift || true
+    PYTHONPATH="$ROOT/intelligence-python/src" "${NEXORA_PYTHON:-python3}" -m nexora_intelligence.engine.cli --execute --show-events "$@"
+    ;;
+  v4-dry)
+    shift || true
+    PYTHONPATH="$ROOT/intelligence-python/src" "${NEXORA_PYTHON:-python3}" -m nexora_intelligence.engine.cli --show-events "$@"
+    ;;
+  v4-json)
+    shift || true
+    PYTHONPATH="$ROOT/intelligence-python/src" "${NEXORA_PYTHON:-python3}" -m nexora_intelligence.engine.cli --execute --json "$@"
+    ;;
   plan)
     shift || true
     "$ROOT/core-rust/target/debug/nexora-core" --plan-only "$@"

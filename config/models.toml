@@ -3,17 +3,17 @@
 [gateway]
 timeout_seconds = 30
 max_concurrent_calls = 6
-order = ["deepseek", "groq_strong", "groq", "gemini"]
+order = ["groq_strong", "groq", "deepseek", "gemini"]
 
 [roles]
-planner = ["deepseek", "groq_strong", "groq", "gemini"]
-classifier = ["deepseek", "groq_strong", "groq", "gemini"]
-execution = ["deepseek", "groq_strong", "groq", "gemini"]
-investigator = ["deepseek", "groq_strong", "groq", "gemini"]
-repair = ["deepseek", "groq_strong", "groq", "gemini"]
-language = ["deepseek", "groq_strong", "groq", "gemini"]
-vision = ["deepseek", "groq_strong", "groq", "gemini"]
-browser = ["deepseek", "groq_strong", "groq", "gemini"]
+planner = ["groq_strong", "groq", "deepseek", "gemini"]
+classifier = ["groq_strong", "groq", "deepseek", "gemini"]
+execution = ["groq_strong", "groq", "deepseek", "gemini"]
+investigator = ["groq_strong", "groq", "deepseek", "gemini"]
+repair = ["groq_strong", "groq", "deepseek", "gemini"]
+language = ["groq_strong", "groq", "deepseek", "gemini"]
+vision = ["groq_strong", "groq", "deepseek", "gemini"]
+browser = ["groq_strong", "groq", "deepseek", "gemini"]
 
 [providers.fake]
 kind = "fake"
